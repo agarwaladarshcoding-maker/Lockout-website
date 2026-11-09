@@ -11,6 +11,7 @@ import (
 	"log"
 	"net/http"
 	"regexp"
+	"strings"
 	"time"
 
 	"golang.org/x/crypto/bcrypt"
@@ -98,6 +99,32 @@ func generateToken() (string, error) {
 
 // Handlers
 
+// Helper to set session cookie supporting both local HTTP and remote HTTPS cross-origin
+func setSessionCookie(w http.ResponseWriter, r *http.Request, token string, maxAge int) {
+	origin := r.Header.Get("Origin")
+	isHTTPS := r.TLS != nil ||
+		r.Header.Get("X-Forwarded-Proto") == "https" ||
+		strings.HasPrefix(origin, "https://")
+
+	sameSite := http.SameSiteLaxMode
+	secure := false
+	if isHTTPS {
+		sameSite = http.SameSiteNoneMode
+		secure = true
+	}
+
+	cookie := &http.Cookie{
+		Name:     "session_id",
+		Value:    token,
+		Path:     "/",
+		MaxAge:   maxAge,
+		HttpOnly: true,
+		Secure:   secure,
+		SameSite: sameSite,
+	}
+	http.SetCookie(w, cookie)
+}
+
 func (h *AuthHandler) HandleSignUp(w http.ResponseWriter, r *http.Request) {
 	// 1. Unpack request JSON
 	var req SignUpRequest
@@ -164,16 +191,7 @@ func (h *AuthHandler) HandleSignUp(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 7. Set HTTP-Only Cookie
-	cookie := &http.Cookie{
-		Name:     "session_id",
-		Value:    token,
-		Path:     "/",
-		MaxAge:   int(sessionTTL.Seconds()), // 30 days
-		HttpOnly: true,                      // Protect from XSS (JS cannot read it)
-		Secure:   false,                     // Set to true in production with HTTPS
-		SameSite: http.SameSiteLaxMode,
-	}
-	http.SetCookie(w, cookie)
+	setSessionCookie(w, r, token, int(sessionTTL.Seconds()))
 
 	// 8. Send 201 Created JSON response
 	res := SignUpResponse{
@@ -227,16 +245,7 @@ func (h *AuthHandler) HandleSignIn(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 5. Set HTTP-Only Cookie
-	cookie := &http.Cookie{
-		Name:     "session_id",
-		Value:    token,
-		Path:     "/",
-		MaxAge:   int(sessionTTL.Seconds()), // 30 days
-		HttpOnly: true,                      // Protect from XSS
-		Secure:   false,                     // Set to true in production with HTTPS
-		SameSite: http.SameSiteLaxMode,
-	}
-	http.SetCookie(w, cookie)
+	setSessionCookie(w, r, token, int(sessionTTL.Seconds()))
 
 	// 6. Send 200 OK JSON response (FIX: Changed from StatusCreated 201 to StatusOK 200)
 	res := SignInResponse{
@@ -315,16 +324,7 @@ func (h *AuthHandler) HandleLogout(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 3. Instruct browser to destroy cookie (MaxAge: -1 kills it immediately)
-	clearCookie := &http.Cookie{
-		Name:     "session_id",
-		Value:    "",
-		Path:     "/",
-		MaxAge:   -1,
-		HttpOnly: true,
-		Secure:   false,
-		SameSite: http.SameSiteLaxMode,
-	}
-	http.SetCookie(w, clearCookie)
+	setSessionCookie(w, r, "", -1)
 
 	// 4. Send 200 OK Response
 	w.Header().Set("Content-Type", "application/json")
