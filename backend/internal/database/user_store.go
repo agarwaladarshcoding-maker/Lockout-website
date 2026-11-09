@@ -51,9 +51,8 @@ func (pgs *PostgresUserStore) CreateUser(ctx context.Context, user *models.User)
 	return newID, nil
 }
 func (pgs *PostgresUserStore) GetUserByEmail(ctx context.Context, email string) (*models.User, error) {
-	query :=
-		`
-	SELECT id, username, full_name, email, password_hash, codeforces_handle, onboarding_step, created_at
+	query := `
+	SELECT id, username, full_name, email, password_hash, COALESCE(codeforces_handle, ''), onboarding_step, created_at
 	FROM users
 	WHERE email = $1
 	`
@@ -69,14 +68,13 @@ func (pgs *PostgresUserStore) GetUserByEmail(ctx context.Context, email string) 
 		&userInfo.CreatedAt,
 	)
 	if err != nil {
-		return nil, fmt.Errorf("failed to insert user: %w", err)
+		return nil, fmt.Errorf("failed to get user by email: %w", err)
 	}
 	return &userInfo, nil
 }
 func (pgs *PostgresUserStore) GetUserByID(ctx context.Context, id int) (*models.User, error) {
-	query :=
-		`
-	SELECT id, username, full_name, email, password_hash, codeforces_handle, onboarding_step, created_at
+	query := `
+	SELECT id, username, full_name, email, password_hash, COALESCE(codeforces_handle, ''), onboarding_step, created_at
 	FROM users
 	WHERE id = $1
 	`
@@ -92,14 +90,13 @@ func (pgs *PostgresUserStore) GetUserByID(ctx context.Context, id int) (*models.
 		&userInfo.CreatedAt,
 	)
 	if err != nil {
-		return nil, fmt.Errorf("failed to insert user: %w", err)
+		return nil, fmt.Errorf("failed to get user by id: %w", err)
 	}
 	return &userInfo, nil
 }
 func (pgs *PostgresUserStore) GetUserByUsername(ctx context.Context, username string) (*models.User, error) {
-	query :=
-		`
-	SELECT id, username, full_name, email, password_hash, codeforces_handle, onboarding_step, created_at
+	query := `
+	SELECT id, username, full_name, email, password_hash, COALESCE(codeforces_handle, ''), onboarding_step, created_at
 	FROM users
 	WHERE username = $1
 	`
@@ -115,14 +112,13 @@ func (pgs *PostgresUserStore) GetUserByUsername(ctx context.Context, username st
 		&userInfo.CreatedAt,
 	)
 	if err != nil {
-		return nil, fmt.Errorf("failed to insert user: %w", err)
+		return nil, fmt.Errorf("failed to get user by username: %w", err)
 	}
 	return &userInfo, nil
 }
 func (pgs *PostgresUserStore) GetUserByCodeforces(ctx context.Context, codeforces string) (*models.User, error) {
-	query :=
-		`
-	SELECT id, username, full_name, email, password_hash, codeforces_handle, onboarding_step, created_at
+	query := `
+	SELECT id, username, full_name, email, password_hash, COALESCE(codeforces_handle, ''), onboarding_step, created_at
 	FROM users
 	WHERE codeforces_handle = $1
 	`
@@ -138,7 +134,7 @@ func (pgs *PostgresUserStore) GetUserByCodeforces(ctx context.Context, codeforce
 		&userInfo.CreatedAt,
 	)
 	if err != nil {
-		return nil, fmt.Errorf("failed to insert user: %w", err)
+		return nil, fmt.Errorf("failed to get user by codeforces: %w", err)
 	}
 	return &userInfo, nil
 }
