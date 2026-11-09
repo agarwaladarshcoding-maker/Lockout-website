@@ -6,6 +6,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 
 	"lockout-backend/internal/database"
@@ -40,13 +41,27 @@ func enableCORS(next http.Handler) http.Handler {
 }
 
 func main() {
+	// Auto-load .env file if present
+	if data, err := os.ReadFile(".env"); err == nil {
+		for _, line := range strings.Split(string(data), "\n") {
+			line = strings.TrimSpace(line)
+			if line == "" || strings.HasPrefix(line, "#") {
+				continue
+			}
+			parts := strings.SplitN(line, "=", 2)
+			if len(parts) == 2 && os.Getenv(parts[0]) == "" {
+				os.Setenv(parts[0], parts[1])
+			}
+		}
+	}
+
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
 	// 1. Connect to PostgreSQL
 	dbURL := os.Getenv("DATABASE_URL")
 	if dbURL == "" {
-		dbURL = "postgres://adarshagarwala:@localhost:5432/lockout?sslmode=disable"
+		dbURL = "postgres://postgres:labpass123@127.0.0.1:5432/lockout?sslmode=disable"
 	}
 
 	dbPool, err := pgxpool.New(ctx, dbURL)
