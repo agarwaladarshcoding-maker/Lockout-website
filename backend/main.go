@@ -10,6 +10,7 @@ import (
 
 	"lockout-backend/internal/database"
 	"lockout-backend/internal/handlers"
+	"lockout-backend/internal/ws"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/redis/go-redis/v9"
@@ -22,6 +23,7 @@ func enableCORS(next http.Handler) http.Handler {
 		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
 		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
 
+		// Handle preflight browser requests
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusOK)
 			return
@@ -36,7 +38,6 @@ func main() {
 	defer cancel()
 
 	// 1. Connect to PostgreSQL
-	// Change this DSN to your actual Postgres username/password/database
 	dbURL := os.Getenv("DATABASE_URL")
 	if dbURL == "" {
 		dbURL = "postgres://adarshagarwala:@localhost:5432/lockout?sslmode=disable"
@@ -44,14 +45,13 @@ func main() {
 
 	dbPool, err := pgxpool.New(ctx, dbURL)
 	if err != nil {
-		log.Fatalf("❌ Unable to create Postgres pool: %v\n", err)
+		log.Printf("⚠️ Warning: Unable to connect to PostgreSQL (%v). Server will start, but DB routes will fail until Postgres is awake.\n", err)
+	} else if err := dbPool.Ping(ctx); err != nil {
+		log.Printf("⚠️ Warning: PostgreSQL ping failed (%v).\n", err)
+	} else {
+		fmt.Println(" Connected to PostgreSQL successfully")
+		defer dbPool.Close()
 	}
-	defer dbPool.Close()
-
-	if err := dbPool.Ping(ctx); err != nil {
-		log.Fatalf("❌ Postgres ping failed: %v\n", err)
-	}
-	fmt.Println("✅ Connected to PostgreSQL successfully")
 
 	// 2. Connect to Redis
 	redisAddr := os.Getenv("REDIS_ADDR")
@@ -65,37 +65,58 @@ func main() {
 	defer rdb.Close()
 
 	if err := rdb.Ping(ctx).Err(); err != nil {
-		log.Fatalf("❌ Redis ping failed: %v\n", err)
+		log.Printf("⚠️ Warning: Redis ping failed (%v). Start Redis on %s.\n", err, redisAddr)
+	} else {
+		fmt.Println(" Connected to Redis successfully")
 	}
-	fmt.Println("✅ Connected to Redis successfully")
 
-	// 3. Initialize Stores & Handlers
+	// 3. Initialize Stores, Hub & Handlers
 	userStore := database.NewPostgresUserStore(dbPool)
 	sessionStore := database.NewRedisSessionStore(rdb)
-	authHandler := handlers.NewAuthHandler(userStore, sessionStore)
+	hub := ws.NewHub()
 
-	// 4. Standard Go ServeMux Routing
+	authHandler := handlers.NewAuthHandler(userStore, sessionStore)
+	wsHandler := handlers.NewWSHandler(hub, userStore, sessionStore)
+
+	// 4. Standard Go ServeMux Routing Table
 	mux := http.NewServeMux()
 
-	// Auth Endpoints
+	// Authentication Endpoints
 	mux.HandleFunc("POST /api/auth/signup", authHandler.HandleSignUp)
 	mux.HandleFunc("POST /api/auth/signin", authHandler.HandleSignIn)
 	mux.HandleFunc("GET /api/auth/me", authHandler.HandleAutoLogin)
 	mux.HandleFunc("POST /api/auth/logout", authHandler.HandleLogout)
 
-	// Codeforces Onboarding Endpoints
+	// Codeforces Verification Endpoints
 	mux.HandleFunc("POST /api/onboarding/codeforces/start", authHandler.HandleStartCFVerification)
 	mux.HandleFunc("POST /api/onboarding/codeforces/verify", authHandler.HandleVerifyCF)
 
-	// Problem Picker Endpoint
+	// 1v1 Challenge & Matchmaking Endpoints
+	mux.HandleFunc("POST /api/challenges", authHandler.ChallengeNew)
+	mux.HandleFunc("GET /api/challenges/pending", authHandler.HandleGetPendingChallenge)
+	mux.HandleFunc("POST /api/challenges/decline", authHandler.HandleDeclineChallenge)
+	mux.HandleFunc("POST /api/challenges/accept", authHandler.HandleAcceptChallenge)
+	mux.HandleFunc("GET /api/challenges/status", authHandler.HandleGetChallengeStatus)
+
+	// Codeforces Problem Picker
 	mux.HandleFunc("POST /api/problems/pick", authHandler.HandleProblemPicker)
 
-	// 5. Wrap with CORS Middleware and Start Server
+	// Real-Time WebSocket Game Engine (/ws/matches/{id})
+	mux.HandleFunc("/ws/matches/", wsHandler.HandleWebSocket)
+
+	// Health Check
+	mux.HandleFunc("GET /api/health", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"status":"ok","message":"Lockout backend is live"}`))
+	})
+
+	// 5. Wrap with CORS Middleware & Start Server
 	handler := enableCORS(mux)
 
 	port := ":8080"
-	fmt.Printf("🚀 Lockout server listening on http://localhost%s\n", port)
+	fmt.Printf("🚀 Lockout server running on http://localhost%s\n", port)
 	if err := http.ListenAndServe(port, handler); err != nil {
-		log.Fatalf("Server error: %v\n", err)
+		log.Fatalf("Server shutdown error: %v\n", err)
 	}
 }

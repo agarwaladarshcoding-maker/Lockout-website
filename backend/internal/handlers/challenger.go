@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"encoding/json"
+	"fmt"
 	"lockout-backend/internal/models"
 	"net/http"
 	"time"
@@ -35,6 +36,7 @@ type PendingChallengeData struct {
 	NumProblems        int    `json:"num_problems"`
 	Tiebreaker         bool   `json:"tiebreaker"`
 	Status             string `json:"status"` // "pending", "accepted", "declined"
+	MatchID            int    `json:"match_id,omitempty"`
 	ExpiresAt          int64  `json:"expires_at"`
 }
 
@@ -243,3 +245,99 @@ func (h *AuthHandler) HandleDeclineChallenge(w http.ResponseWriter, r *http.Requ
 		"message": "Challenge declined successfully",
 	})
 }
+func (h *AuthHandler) HandleAcceptChallenge(w http.ResponseWriter, r *http.Request) {
+	// 1. Authenticate Bob from session cookie
+	cookie, err := r.Cookie("session_id")
+	if err != nil {
+		http.Error(w, "Unauthorized: missing session cookie", http.StatusUnauthorized)
+		return
+	}
+
+	userID, err := h.sessionStore.GetUserID(r.Context(), cookie.Value)
+	if err != nil {
+		http.Error(w, "Unauthorized: session expired or invalid", http.StatusUnauthorized)
+		return
+	}
+
+	// 2. Fetch Bob's incoming challenge pointer from Redis
+	challengeID, err := h.sessionStore.GetIncomingChallenge(r.Context(), userID)
+	if err != nil || challengeID == "" {
+		http.Error(w, "No active challenge found to accept (may have expired)", http.StatusNotFound)
+		return
+	}
+
+	// 3. Load full challenge data
+	challengeJSON, err := h.sessionStore.GetChallengeData(r.Context(), challengeID)
+	if err != nil || challengeJSON == nil {
+		http.Error(w, "Challenge data expired or not found", http.StatusGone)
+		return
+	}
+
+	var data PendingChallengeData
+	if err := json.Unmarshal(challengeJSON, &data); err != nil {
+		http.Error(w, "Failed to parse challenge data", http.StatusInternalServerError)
+		return
+	}
+
+	// 4. Verify that this user is indeed the challenged opponent
+	if data.OpponentID != userID {
+		http.Error(w, "You are not authorized to accept this challenge", http.StatusForbidden)
+		return
+	}
+
+	// 5. Create Match in PostgreSQL (matches + match_players in one atomic transaction)
+	match := models.Match{
+		NumberOfProblems: data.NumProblems,
+		StartingRating:   data.StartScore,
+		DurationMinutes:  data.MatchDuration,
+		Status:           "in_progress",
+		WentToTiebreaker: false,
+		StartedAt:        time.Now(),
+	}
+
+	matchID, err := h.userStore.CreateMatch(r.Context(), &match, data.ChallengerID, data.OpponentID)
+	if err != nil {
+		http.Error(w, fmt.Sprintf("Failed to create match in database: %v", err), http.StatusInternalServerError)
+		return
+	}
+
+	// 6. Update Redis status: set both players to IN_MATCH
+	_ = h.sessionStore.SetPlayerInMatch(r.Context(), data.ChallengerID, matchID)
+	_ = h.sessionStore.SetPlayerInMatch(r.Context(), data.OpponentID, matchID)
+
+	// 7. Update the challenge in Redis: mark status="accepted" and attach match_id
+	// Keep it in Redis for 60 seconds so Alice's polling screen detects it and redirects
+	data.Status = "accepted"
+	data.MatchID = matchID
+	if updatedJSON, err := json.Marshal(data); err == nil {
+		_ = h.sessionStore.CreatePendingChallenge(r.Context(), challengeID, data.ChallengerID, data.OpponentID, updatedJSON, 60*time.Second)
+	}
+
+	// 8. Return response to Bob with the new match_id
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	json.NewEncoder(w).Encode(map[string]any{
+		"message":  "Challenge accepted successfully",
+		"match_id": matchID,
+	})
+}
+
+// GET /api/challenges/status?id=<challenge_id> - Alice polls this to see if Bob accepted
+func (h *AuthHandler) HandleGetChallengeStatus(w http.ResponseWriter, r *http.Request) {
+	challengeID := r.URL.Query().Get("id")
+	if challengeID == "" {
+		http.Error(w, "Missing challenge id parameter", http.StatusBadRequest)
+		return
+	}
+
+	challengeJSON, err := h.sessionStore.GetChallengeData(r.Context(), challengeID)
+	if err != nil || challengeJSON == nil {
+		http.Error(w, "Challenge not found or expired", http.StatusNotFound)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	w.Write(challengeJSON)
+}
+
