@@ -151,7 +151,7 @@ export default function CodeforcesVerification({
                     value={handle}
                     onChange={(e) => setHandle(e.target.value.replace(/^@+/, "").trim())}
                     placeholder="tourist"
-                    className="w-full rounded-xl border border-slate-300 bg-slate-50 pl-8 pr-4 py-3 text-sm text-slate-900 font-mono placeholder-slate-400 transition focus:bg-white focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 dark:border-white/[0.08] dark:bg-[#0b0d14] dark:text-white dark:placeholder-slate-600"
+                    className="w-full rounded-xl border border-slate-300 bg-slate-50 pl-8 pr-4 py-3 text-sm text-slate-900 font-mono placeholder-slate-400 transition focus:bg-white focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 dark:border-white/[0.08] dark:bg-[#0b0d14] dark:focus:bg-[#121622] dark:text-white dark:placeholder-slate-600"
                   />
                 </div>
 

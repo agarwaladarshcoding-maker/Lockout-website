@@ -373,3 +373,4 @@ export default function MatchRoom({ matchId, profile, onExit }: MatchRoomProps) 
     </div>
   );
 }
+

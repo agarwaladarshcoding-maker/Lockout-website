@@ -301,8 +301,8 @@ export default function AuthPage({
                   placeholder="alexmorgan"
                   className={`w-full rounded-xl border px-3.5 py-2.5 text-sm transition focus:outline-none ${
                     usernameError
-                      ? "border-rose-500 bg-rose-50/30 text-rose-900 focus:border-rose-500 focus:ring-2 focus:ring-rose-500/20 dark:bg-rose-950/20 dark:text-rose-200"
-                      : "border-slate-300 bg-slate-50/50 text-slate-900 placeholder-slate-400 focus:bg-white focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 dark:border-white/[0.08] dark:bg-[#0b0d14] dark:text-white dark:placeholder-slate-600"
+                      ? "border-rose-500 bg-rose-50/30 text-rose-900 focus:border-rose-500 focus:ring-2 focus:ring-rose-500/20 dark:bg-rose-950/20 dark:text-rose-200 dark:focus:bg-[#180a10]"
+                      : "border-slate-300 bg-slate-50/50 text-slate-900 placeholder-slate-400 focus:bg-white focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 dark:border-white/[0.08] dark:bg-[#0b0d14] dark:focus:bg-[#121622] dark:text-white dark:placeholder-slate-600"
                   }`}
                 />
                 {usernameError && (
@@ -335,8 +335,8 @@ export default function AuthPage({
                   placeholder="Alex Morgan"
                   className={`w-full rounded-xl border px-3.5 py-2.5 text-sm transition focus:outline-none ${
                     fullNameError
-                      ? "border-rose-500 bg-rose-50/30 text-rose-900 focus:border-rose-500 focus:ring-2 focus:ring-rose-500/20 dark:bg-rose-950/20 dark:text-rose-200"
-                      : "border-slate-300 bg-slate-50/50 text-slate-900 placeholder-slate-400 focus:bg-white focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 dark:border-white/[0.08] dark:bg-[#0b0d14] dark:text-white dark:placeholder-slate-600"
+                      ? "border-rose-500 bg-rose-50/30 text-rose-900 focus:border-rose-500 focus:ring-2 focus:ring-rose-500/20 dark:bg-rose-950/20 dark:text-rose-200 dark:focus:bg-[#180a10]"
+                      : "border-slate-300 bg-slate-50/50 text-slate-900 placeholder-slate-400 focus:bg-white focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 dark:border-white/[0.08] dark:bg-[#0b0d14] dark:focus:bg-[#121622] dark:text-white dark:placeholder-slate-600"
                   }`}
                 />
                 {fullNameError && (
@@ -371,8 +371,8 @@ export default function AuthPage({
               autoComplete="email"
               className={`w-full rounded-xl border px-3.5 py-2.5 text-sm transition focus:outline-none ${
                 emailError
-                  ? "border-rose-500 bg-rose-50/30 text-rose-900 focus:border-rose-500 focus:ring-2 focus:ring-rose-500/20 dark:bg-rose-950/20 dark:text-rose-200"
-                  : "border-slate-300 bg-slate-50/50 text-slate-900 placeholder-slate-400 focus:bg-white focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 dark:border-white/[0.08] dark:bg-[#0b0d14] dark:text-white dark:placeholder-slate-600"
+                  ? "border-rose-500 bg-rose-50/30 text-rose-900 focus:border-rose-500 focus:ring-2 focus:ring-rose-500/20 dark:bg-rose-950/20 dark:text-rose-200 dark:focus:bg-[#180a10]"
+                  : "border-slate-300 bg-slate-50/50 text-slate-900 placeholder-slate-400 focus:bg-white focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 dark:border-white/[0.08] dark:bg-[#0b0d14] dark:focus:bg-[#121622] dark:text-white dark:placeholder-slate-600"
               }`}
             />
             {/* PROBLEM TOLD BELOW ENTERING BOX IN RED */}
@@ -421,8 +421,8 @@ export default function AuthPage({
                 autoComplete={isSignUp ? "new-password" : "current-password"}
                 className={`w-full rounded-xl border pl-3.5 pr-11 py-2.5 text-sm transition focus:outline-none ${
                   passwordError
-                    ? "border-rose-500 bg-rose-50/30 text-rose-900 focus:border-rose-500 focus:ring-2 focus:ring-rose-500/20 dark:bg-rose-950/20 dark:text-rose-200"
-                    : "border-slate-300 bg-slate-50/50 text-slate-900 placeholder-slate-400 focus:bg-white focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 dark:border-white/[0.08] dark:bg-[#0b0d14] dark:text-white dark:placeholder-slate-600"
+                    ? "border-rose-500 bg-rose-50/30 text-rose-900 focus:border-rose-500 focus:ring-2 focus:ring-rose-500/20 dark:bg-rose-950/20 dark:text-rose-200 dark:focus:bg-[#180a10]"
+                    : "border-slate-300 bg-slate-50/50 text-slate-900 placeholder-slate-400 focus:bg-white focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 dark:border-white/[0.08] dark:bg-[#0b0d14] dark:focus:bg-[#121622] dark:text-white dark:placeholder-slate-600"
                 }`}
               />
               <button
