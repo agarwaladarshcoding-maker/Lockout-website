@@ -14,6 +14,7 @@ import {
 import CodeforcesLogo from "../common/CodeforcesLogo";
 import ThemeToggle from "../common/ThemeToggle";
 import { VerificationPhase } from "@/types";
+import { api } from "@/lib/api";
 
 interface CodeforcesVerificationProps {
   initialPhase?: VerificationPhase;
@@ -39,6 +40,7 @@ export default function CodeforcesVerification({
   const [handle, setHandle] = useState(defaultHandle || "tourist");
   const [secondsLeft, setSecondsLeft] = useState(300); // 5 minutes
   const [isVerifying, setIsVerifying] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   useEffect(() => {
     if (phase !== "challenge" || secondsLeft <= 0) return;
@@ -50,19 +52,33 @@ export default function CodeforcesVerification({
     return () => window.clearInterval(interval);
   }, [phase, secondsLeft]);
 
-  function handleHandleSubmit(e: FormEvent<HTMLFormElement>) {
+  async function handleHandleSubmit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     if (!handle.trim()) return;
-    setSecondsLeft(300);
-    setPhase("challenge");
+    setErrorMsg(null);
+    setIsVerifying(true);
+    try {
+      const res = await api.startCFVerification(handle.trim());
+      setIsVerifying(false);
+      setSecondsLeft(res.expires_in_seconds || 300);
+      setPhase("challenge");
+    } catch (err: any) {
+      setIsVerifying(false);
+      setErrorMsg(err.message || "Failed to start verification.");
+    }
   }
 
-  function handleCheckSubmission() {
+  async function handleCheckSubmission() {
     setIsVerifying(true);
-    setTimeout(() => {
+    setErrorMsg(null);
+    try {
+      await api.verifyCF();
       setIsVerifying(false);
       setPhase("success");
-    }, 1500);
+    } catch (err: any) {
+      setIsVerifying(false);
+      setErrorMsg(err.message || "Verification check failed. Please submit a compilation error to 1A and try again.");
+    }
   }
 
   const minutes = Math.floor(secondsLeft / 60);
@@ -154,6 +170,12 @@ export default function CodeforcesVerification({
                   ))}
                 </div>
 
+                {errorMsg && (
+                  <div className="mt-3 p-3 rounded-xl border border-rose-500/20 bg-rose-500/10 text-rose-600 dark:text-rose-400 text-xs">
+                    {errorMsg}
+                  </div>
+                )}
+
                 <button
                   type="submit"
                   className="group mt-6 flex w-full items-center justify-center gap-2 rounded-xl bg-indigo-600 py-3 px-4 text-sm font-semibold text-white shadow-lg shadow-indigo-600/20 transition-all hover:bg-indigo-700 cursor-pointer"
@@ -237,6 +259,12 @@ export default function CodeforcesVerification({
                   <ExternalLink className="h-4 w-4" />
                 </div>
               </a>
+
+              {errorMsg && (
+                <div className="mt-4 p-3 rounded-xl border border-rose-500/20 bg-rose-500/10 text-rose-600 dark:text-rose-400 text-xs text-center">
+                  {errorMsg}
+                </div>
+              )}
 
               <div className="mt-6 flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
                 <button

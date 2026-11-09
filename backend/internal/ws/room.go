@@ -301,3 +301,4 @@ func (r *Room) broadcastBytes(msg []byte) {
 		}
 	}
 }
+

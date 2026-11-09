@@ -4,6 +4,7 @@ import React, { FormEvent, useState } from "react";
 import { AlertCircle, ArrowRight, Code2, Eye, EyeOff, ShieldCheck, Sparkles } from "lucide-react";
 import { AuthMode, UserProfile } from "@/types";
 import ThemeToggle from "../common/ThemeToggle";
+import { api } from "@/lib/api";
 
 interface AuthPageProps {
   initialMode?: AuthMode;
@@ -36,6 +37,7 @@ export default function AuthPage({
   const [passwordError, setPasswordError] = useState<string | null>(null);
   const [usernameError, setUsernameError] = useState<string | null>(null);
   const [fullNameError, setFullNameError] = useState<string | null>(null);
+  const [serverError, setServerError] = useState<string | null>(null);
 
   // Track whether form has been attempted
   const [wasSubmitted, setWasSubmitted] = useState(false);
@@ -117,9 +119,10 @@ export default function AuthPage({
   }
 
   // Form submission validation
-  function handleSubmit(event: FormEvent<HTMLFormElement>) {
+  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setWasSubmitted(true);
+    setServerError(null);
 
     const emailErr = validateEmail(email);
     const passErr = validatePassword(password);
@@ -138,17 +141,35 @@ export default function AuthPage({
 
     setIsLoading(true);
 
-    setTimeout(() => {
+    try {
+      if (isSignUp) {
+        const res = await api.signUp(username.trim(), fullName.trim(), email.trim(), password);
+        setIsLoading(false);
+        const u = res.user;
+        const userProfile: UserProfile = {
+          username: u.username,
+          fullName: u.full_name || fullName.trim(),
+          email: u.email,
+          codeforcesHandle: u.codeforces_handle || "",
+        };
+        onSuccess(userProfile, true);
+      } else {
+        const res = await api.signIn(email.trim(), password);
+        setIsLoading(false);
+        const u = res.user;
+        const userProfile: UserProfile = {
+          username: u.username,
+          fullName: u.full_name || u.username,
+          email: u.email,
+          codeforcesHandle: u.codeforces_handle || "",
+        };
+        const needsVerification = !u.codeforces_handle || u.onboarding_step === "LINK_CODEFORCES";
+        onSuccess(userProfile, needsVerification);
+      }
+    } catch (err: any) {
       setIsLoading(false);
-      const userProfile: UserProfile = {
-        username: username.trim() || (isSignUp ? "alexmorgan" : "tourist_fan"),
-        fullName: fullName.trim() || "Alex Morgan",
-        email: email.trim(),
-        codeforcesHandle: isSignUp ? "" : "tourist",
-      };
-
-      onSuccess(userProfile, isSignUp);
-    }, 450);
+      setServerError(err.message || "Authentication failed. Please try again.");
+    }
   }
 
   function switchMode(newMode: AuthMode) {
@@ -157,6 +178,7 @@ export default function AuthPage({
     setPasswordError(null);
     setUsernameError(null);
     setFullNameError(null);
+    setServerError(null);
     setWasSubmitted(false);
   }
 
@@ -436,6 +458,13 @@ export default function AuthPage({
               <label htmlFor="remember-me" className="text-xs text-slate-600 dark:text-slate-400 cursor-pointer select-none">
                 Remember me for 30 days
               </label>
+            </div>
+          )}
+
+          {serverError && (
+            <div className="p-3 rounded-xl border border-rose-500/20 bg-rose-500/10 text-rose-600 dark:text-rose-400 text-xs flex items-center gap-2">
+              <AlertCircle className="h-4 w-4 flex-none" />
+              <span>{serverError}</span>
             </div>
           )}
 

@@ -44,3 +44,4 @@ func (h *Hub) RemoveRoom(matchID int) {
 	defer h.mu.Unlock()
 	delete(h.rooms, matchID)
 }
+

@@ -11,9 +11,11 @@ import {
   User,
 } from "lucide-react";
 import { TiebreakerMode, UserProfile } from "@/types";
+import { api } from "@/lib/api";
 
 interface ChallengeBuilderProps {
   profile: UserProfile;
+  onEnterMatch?: (matchId: number) => void;
 }
 
 const RATING_CHOICES = [800, 900, 1000, 1100, 1200, 1300, 1400, 1500, 1600, 1800, 2000];
@@ -25,7 +27,7 @@ const QUICK_USERS = ["alexmorgan", "tourist_fan", "benq_racer", "coder_101"];
  * Streamlined 1v1 challenge configuration allowing challenges exclusively by Lockout username.
  * Includes bounds checking, self-challenge prevention, and full Light/Dark mode polish.
  */
-export default function ChallengeBuilder({ profile }: ChallengeBuilderProps) {
+export default function ChallengeBuilder({ profile, onEnterMatch }: ChallengeBuilderProps) {
   const [opponent, setOpponent] = useState("");
   const [opponentError, setOpponentError] = useState<string | null>(null);
   const [rating, setRating] = useState(1200);
@@ -37,6 +39,8 @@ export default function ChallengeBuilder({ profile }: ChallengeBuilderProps) {
   const [tieTime, setTieTime] = useState(10);
   const [created, setCreated] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [waitingForOpponent, setWaitingForOpponent] = useState(false);
+  const [challengeMsg, setChallengeMsg] = useState<string | null>(null);
 
   // Validate opponent username
   function validateOpponent(val: string): string | null {
@@ -65,7 +69,7 @@ export default function ChallengeBuilder({ profile }: ChallengeBuilderProps) {
     }
   }
 
-  function handleSubmit(e: FormEvent<HTMLFormElement>) {
+  async function handleSubmit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const err = validateOpponent(opponent);
     if (err) {
@@ -73,13 +77,50 @@ export default function ChallengeBuilder({ profile }: ChallengeBuilderProps) {
       return;
     }
     setOpponentError(null);
-
+    setChallengeMsg(null);
     setIsSubmitting(true);
-    setTimeout(() => {
+
+    try {
+      const res = await api.createChallenge({
+        opponent_identifier: "username",
+        opponent_info: opponent.trim(),
+        start_score: rating,
+        match_duration: duration,
+        num_problems: questions,
+        tiebreaker: tiebreaker === "questions",
+      });
+
       setIsSubmitting(false);
       setCreated(true);
-      setTimeout(() => setCreated(false), 3500);
-    }, 400);
+      setWaitingForOpponent(true);
+      setChallengeMsg("Challenge sent! Waiting for opponent to accept...");
+
+      // Poll every 2 seconds to see if opponent accepted
+      const challengeId = res.challenge_id;
+      const interval = setInterval(async () => {
+        try {
+          const status = await api.getChallengeStatus(challengeId);
+          if (status.status === "accepted" && status.match_id) {
+            clearInterval(interval);
+            setWaitingForOpponent(false);
+            onEnterMatch?.(status.match_id);
+          } else if (status.status === "declined") {
+            clearInterval(interval);
+            setWaitingForOpponent(false);
+            setChallengeMsg("Opponent declined the challenge.");
+            setTimeout(() => setChallengeMsg(null), 4000);
+          }
+        } catch {
+          // Keep polling until TTL
+        }
+      }, 2000);
+
+      // Stop polling after 5 minutes
+      setTimeout(() => clearInterval(interval), 300000);
+    } catch (err: any) {
+      setIsSubmitting(false);
+      setOpponentError(err.message || "Failed to create challenge.");
+    }
   }
 
   const safeQuestions = Math.max(1, Math.min(10, questions || 1));

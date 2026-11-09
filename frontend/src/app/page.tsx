@@ -5,13 +5,10 @@ import { useSearchParams } from "next/navigation";
 import AuthPage from "@/components/auth/AuthPage";
 import CodeforcesVerification from "@/components/verification/CodeforcesVerification";
 import Dashboard from "@/components/dashboard/Dashboard";
+import MatchRoom from "@/components/match/MatchRoom";
 import { AuthMode, DashboardView, UserProfile } from "@/types";
+import { api } from "@/lib/api";
 
-/**
- * LockoutAppController
- * Manages the high-level authentication, verification, and dashboard flow
- * with support for URL query params (e.g. ?screen=dashboard or ?view=history).
- */
 function LockoutAppController() {
   const searchParams = useSearchParams();
   const screenParam = searchParams.get("screen");
@@ -33,14 +30,39 @@ function LockoutAppController() {
       : "challenge";
 
   const [screen, setScreen] = useState<ScreenState>(initialScreen);
+  const [activeMatchId, setActiveMatchId] = useState<number | null>(null);
   const [profile, setProfile] = useState<UserProfile>({
-    username: "alexmorgan",
-    fullName: "Alex Morgan",
-    email: "alex@example.com",
-    codeforcesHandle: "tourist",
+    username: "coder",
+    fullName: "Player",
+    email: "player@lockout.com",
+    codeforcesHandle: "",
   });
 
-  // Handle successful login or account creation
+  // Check if user is already logged in on mount
+  useEffect(() => {
+    api.getMe()
+      .then((res) => {
+        if (res?.user) {
+          const u = res.user;
+          const userProfile: UserProfile = {
+            username: u.username,
+            fullName: u.full_name || u.username,
+            email: u.email,
+            codeforcesHandle: u.codeforces_handle || "",
+          };
+          setProfile(userProfile);
+          if (!u.codeforces_handle || u.onboarding_step === "LINK_CODEFORCES") {
+            setScreen("verification");
+          } else {
+            setScreen("dashboard");
+          }
+        }
+      })
+      .catch(() => {
+        // Not logged in -> default to auth screen
+      });
+  }, []);
+
   function handleAuthSuccess(user: UserProfile, requiresVerification: boolean) {
     setProfile(user);
     if (requiresVerification) {
@@ -50,15 +72,26 @@ function LockoutAppController() {
     }
   }
 
-  // Handle successful Codeforces verification
   function handleVerificationComplete(handle: string) {
     setProfile((prev) => ({ ...prev, codeforcesHandle: handle }));
     setScreen("dashboard");
   }
 
-  // Handle logout
   function handleLogout() {
+    api.logout().catch(() => {});
     setScreen("auth");
+    setActiveMatchId(null);
+  }
+
+  // If inside a live match, render the real-time match room
+  if (activeMatchId) {
+    return (
+      <MatchRoom
+        matchId={activeMatchId}
+        profile={profile}
+        onExit={() => setActiveMatchId(null)}
+      />
+    );
   }
 
   if (screen === "verification") {
@@ -78,6 +111,7 @@ function LockoutAppController() {
         initialProfile={profile}
         initialView={initialView}
         onLogout={handleLogout}
+        onEnterMatch={(id) => setActiveMatchId(id)}
       />
     );
   }
@@ -90,9 +124,6 @@ function LockoutAppController() {
   );
 }
 
-/**
- * Root Page with Suspense Boundary for searchParams client navigation
- */
 export default function Page() {
   return (
     <Suspense
@@ -109,4 +140,3 @@ export default function Page() {
     </Suspense>
   );
 }
-
