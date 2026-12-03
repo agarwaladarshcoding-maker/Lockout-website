@@ -86,6 +86,25 @@ async function request<T>(endpoint: string, options: RequestInit = {}): Promise<
 }
 
 export const api = {
+  // Backend Health / Cold-Start Probe
+  checkHealth: async (timeoutMs = 6000) => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const response = await fetch(`${API_BASE}/api/health`, {
+        method: "GET",
+        signal: controller.signal,
+        cache: "no-store",
+      });
+      if (!response.ok) {
+        throw new Error(`Health check returned ${response.status}`);
+      }
+      return (await response.json()) as { status: string; message?: string; db?: string; redis?: string };
+    } finally {
+      clearTimeout(timer);
+    }
+  },
+
   // Authentication
   signUp: async (username: string, fullName: string, email: string, password: string) => {
     const res = await request<{ user: ApiUser; token?: string }>("/api/auth/signup", {

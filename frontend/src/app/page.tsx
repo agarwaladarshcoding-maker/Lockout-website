@@ -6,6 +6,7 @@ import AuthPage from "@/components/auth/AuthPage";
 import CodeforcesVerification from "@/components/verification/CodeforcesVerification";
 import Dashboard from "@/components/dashboard/Dashboard";
 import MatchRoom from "@/components/match/MatchRoom";
+import BackendWakeupGate from "@/components/common/BackendWakeupGate";
 import { DashboardView, UserProfile } from "@/types";
 import { api } from "@/lib/api";
 
@@ -162,7 +163,9 @@ export default function Page() {
         </div>
       }
     >
-      <LockoutAppController />
+      <BackendWakeupGate>
+        <LockoutAppController />
+      </BackendWakeupGate>
     </Suspense>
   );
 }
