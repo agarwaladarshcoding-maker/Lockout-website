@@ -1,24 +1,28 @@
 package handlers
 
 import (
-	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
+	"crypto/rand"
 	"fmt"
 	"lockout-backend/internal/database"
 	"lockout-backend/internal/models"
 	"log"
 	"net/http"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
 	"golang.org/x/crypto/bcrypt"
 )
 
+var (
+	emailRegex    = regexp.MustCompile(`^[a-zA-Z0-9.!#$%&'*+/=?^_` + "`" + `{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$`)
+	usernameRegex = regexp.MustCompile(`^[a-zA-Z0-9_]{3,20}$`)
+)
+
 func isEmailValid(e string) bool {
-	emailRegex := regexp.MustCompile(`^[a-zA-Z0-9.!#$%&'*+/=?^_` + "`" + `{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$`)
 	return emailRegex.MatchString(e)
 }
 
@@ -44,12 +48,11 @@ type SignUpRequest struct {
 }
 
 type SignInRequest struct {
-	Email    string `json:"email"`
-	Password string `json:"password"`
+	Email      string `json:"email"`
+	Password   string `json:"password"`
+	RememberMe *bool  `json:"remember_me,omitempty"`
 }
 
-// FIX: Expanded UserResponse to include FullName and CodeforcesHandle
-// according to our API contract for profile & auto-login
 type UserResponse struct {
 	ID               int    `json:"id"`
 	Username         string `json:"username"`
@@ -60,25 +63,37 @@ type UserResponse struct {
 }
 
 type SignUpResponse struct {
-	User UserResponse `json:"user"`
+	User  UserResponse `json:"user"`
+	Token string       `json:"token,omitempty"`
 }
 
 type SignInResponse struct {
-	User UserResponse `json:"user"`
+	User  UserResponse `json:"user"`
+	Token string       `json:"token,omitempty"`
 }
 
-// FIX: Added quotes around "user" in JSON tag (`json:"user"`)
 type AutoLoginResponse struct {
-	User UserResponse `json:"user"`
+	User          UserResponse `json:"user"`
+	ActiveMatchID *int         `json:"active_match_id,omitempty"`
 }
 
 type LogoutResponse struct {
 	Message string `json:"message"`
 }
 
+func toUserResponse(u *models.User) UserResponse {
+	return UserResponse{
+		ID:               u.ID,
+		Username:         u.Username,
+		FullName:         u.FullName,
+		Email:            u.Email,
+		CodeforcesHandle: u.CodeforcesHandle,
+		OnboardingStep:   u.OnboardingStep,
+	}
+}
+
 // Security & Crypto Helpers
 
-// FIX: Changed bcrypt cost from 14 (takes ~2s per request) to bcrypt.DefaultCost (10, ~60ms)
 func HashPassword(password string) (string, error) {
 	bytes, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
 	return string(bytes), err
@@ -97,13 +112,11 @@ func generateToken() (string, error) {
 	return hex.EncodeToString(b), nil
 }
 
-// Handlers
-
 // Helper to set session cookie supporting both local HTTP and remote HTTPS cross-origin
 func setSessionCookie(w http.ResponseWriter, r *http.Request, token string, maxAge int) {
 	origin := r.Header.Get("Origin")
 	isHTTPS := r.TLS != nil ||
-		r.Header.Get("X-Forwarded-Proto") == "https" ||
+		strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") ||
 		strings.HasPrefix(origin, "https://")
 
 	sameSite := http.SameSiteLaxMode
@@ -126,42 +139,40 @@ func setSessionCookie(w http.ResponseWriter, r *http.Request, token string, maxA
 }
 
 func (h *AuthHandler) HandleSignUp(w http.ResponseWriter, r *http.Request) {
-	// 1. Unpack request JSON
 	var req SignUpRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "Invalid JSON format", http.StatusBadRequest)
+		writeJSONError(w, "Invalid JSON format", http.StatusBadRequest)
 		return
 	}
 
-	// 2. Validate input boundaries
-	if len(req.Username) < 3 || len(req.Username) > 20 ||
+	req.Username = strings.TrimSpace(req.Username)
+	req.FullName = strings.TrimSpace(req.FullName)
+	req.Email = strings.ToLower(strings.TrimSpace(req.Email))
+
+	if !usernameRegex.MatchString(req.Username) ||
 		!isEmailValid(req.Email) ||
 		len(req.FullName) < 3 || len(req.FullName) > 50 ||
 		len(req.Password) < 8 || len(req.Password) > 50 {
-		http.Error(w, "Invalid input validation", http.StatusBadRequest)
+		writeJSONError(w, "Invalid input: check username (3-20 alphanumeric/underscore), full name (3-50 chars), email, and password (8-50 chars).", http.StatusBadRequest)
 		return
 	}
 
-	// FIX: Check if email is already taken (return 409 Conflict instead of 500 error)
 	if existing, _ := h.userStore.GetUserByEmail(r.Context(), req.Email); existing != nil {
-		http.Error(w, "Email is already registered", http.StatusConflict)
+		writeJSONError(w, "Email is already registered", http.StatusConflict)
 		return
 	}
 
-	// FIX: Check if username is already taken (return 409 Conflict)
 	if existing, _ := h.userStore.GetUserByUsername(r.Context(), req.Username); existing != nil {
-		http.Error(w, "Username is already taken", http.StatusConflict)
+		writeJSONError(w, "Username is already taken", http.StatusConflict)
 		return
 	}
 
-	// 3. Hash password
 	passwordHash, err := HashPassword(req.Password)
 	if err != nil {
-		http.Error(w, "Failed to hash password", http.StatusInternalServerError)
+		writeJSONError(w, "Failed to hash password", http.StatusInternalServerError)
 		return
 	}
 
-	// 4. Assemble Domain Model
 	user := models.User{
 		Username:       req.Username,
 		FullName:       req.FullName,
@@ -170,166 +181,182 @@ func (h *AuthHandler) HandleSignUp(w http.ResponseWriter, r *http.Request) {
 		OnboardingStep: "LINK_CODEFORCES",
 	}
 
-	// 5. Save to Postgres
 	userID, err := h.userStore.CreateUser(r.Context(), &user)
 	if err != nil {
-		http.Error(w, fmt.Sprintf("Error creating user: %v", err), http.StatusInternalServerError)
+		writeJSONError(w, "Error creating user account", http.StatusInternalServerError)
 		return
 	}
+	user.ID = userID
 
-	// 6. Generate session token & store in Redis (30 days TTL)
 	token, err := generateToken()
 	if err != nil {
-		http.Error(w, "Error generating session token", http.StatusInternalServerError)
+		writeJSONError(w, "Error generating session token", http.StatusInternalServerError)
 		return
 	}
 
 	sessionTTL := 30 * 24 * time.Hour
 	if err := h.sessionStore.CreateSession(r.Context(), token, userID, sessionTTL); err != nil {
-		http.Error(w, "Error saving session", http.StatusInternalServerError)
+		writeJSONError(w, "Error saving session", http.StatusInternalServerError)
 		return
 	}
 
-	// 7. Set HTTP-Only Cookie
 	setSessionCookie(w, r, token, int(sessionTTL.Seconds()))
 
-	// 8. Send 201 Created JSON response
-	res := SignUpResponse{
-		User: UserResponse{
-			ID:               userID,
-			Username:         user.Username,
-			FullName:         user.FullName,
-			Email:            user.Email,
-			CodeforcesHandle: "",
-			OnboardingStep:   user.OnboardingStep,
-		},
-	}
-
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusCreated)
-	json.NewEncoder(w).Encode(res)
+	writeJSON(w, http.StatusCreated, SignUpResponse{
+		User:  toUserResponse(&user),
+		Token: token,
+	})
 }
 
 func (h *AuthHandler) HandleSignIn(w http.ResponseWriter, r *http.Request) {
-	// 1. Unpack request JSON
 	var req SignInRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "Invalid JSON format", http.StatusBadRequest)
+		writeJSONError(w, "Invalid JSON format", http.StatusBadRequest)
 		return
 	}
 
-	// 2. Find user in Postgres
-	user, err := h.userStore.GetUserByEmail(r.Context(), req.Email)
+	email := strings.ToLower(strings.TrimSpace(req.Email))
+	user, err := h.userStore.GetUserByEmail(r.Context(), email)
 	if err != nil {
-		http.Error(w, "Invalid email or password", http.StatusUnauthorized)
+		writeJSONError(w, "Invalid email or password", http.StatusUnauthorized)
 		return
 	}
 
-	// 3. Verify password
 	if !CheckPasswordHash(req.Password, user.PasswordHash) {
-		http.Error(w, "Invalid email or password", http.StatusUnauthorized)
+		writeJSONError(w, "Invalid email or password", http.StatusUnauthorized)
 		return
 	}
 
-	// 4. Generate session token & store in Redis (30 days TTL)
 	token, err := generateToken()
 	if err != nil {
-		http.Error(w, "Error generating session token", http.StatusInternalServerError)
+		writeJSONError(w, "Error generating session token", http.StatusInternalServerError)
 		return
+	}
+
+	rememberMe := true
+	if req.RememberMe != nil {
+		rememberMe = *req.RememberMe
 	}
 
 	sessionTTL := 30 * 24 * time.Hour
+	cookieMaxAge := int(sessionTTL.Seconds())
+	if !rememberMe {
+		sessionTTL = 24 * time.Hour
+		cookieMaxAge = 0 // browser session cookie
+	}
+
 	if err := h.sessionStore.CreateSession(r.Context(), token, user.ID, sessionTTL); err != nil {
-		http.Error(w, "Error saving session", http.StatusInternalServerError)
+		writeJSONError(w, "Error saving session", http.StatusInternalServerError)
 		return
 	}
 
-	// 5. Set HTTP-Only Cookie
-	setSessionCookie(w, r, token, int(sessionTTL.Seconds()))
+	setSessionCookie(w, r, token, cookieMaxAge)
 
-	// 6. Send 200 OK JSON response (FIX: Changed from StatusCreated 201 to StatusOK 200)
-	res := SignInResponse{
-		User: UserResponse{
-			ID:               user.ID,
-			Username:         user.Username,
-			FullName:         user.FullName,
-			Email:            user.Email,
-			CodeforcesHandle: user.CodeforcesHandle,
-			OnboardingStep:   user.OnboardingStep,
-		},
-	}
-
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusOK)
-	json.NewEncoder(w).Encode(res)
+	writeJSON(w, http.StatusOK, SignInResponse{
+		User:  toUserResponse(user),
+		Token: token,
+	})
 }
 
 func (h *AuthHandler) HandleAutoLogin(w http.ResponseWriter, r *http.Request) {
-	// 1. Read session cookie
-	cookie, err := r.Cookie("session_id")
+	userID, _, err := authenticateRequest(r, h.sessionStore)
 	if err != nil {
-		switch {
-		case errors.Is(err, http.ErrNoCookie):
-			http.Error(w, "Not logged in", http.StatusUnauthorized)
-		default:
-			log.Println("Error reading cookie:", err)
-			http.Error(w, "Server error", http.StatusInternalServerError)
-		}
+		writeJSONError(w, "Not logged in", http.StatusUnauthorized)
 		return
 	}
 
-	// 2. Fetch User ID from Redis session
-	userID, err := h.sessionStore.GetUserID(r.Context(), cookie.Value)
-	if err != nil {
-		http.Error(w, "Session expired", http.StatusUnauthorized)
-		return
-	}
-
-	// 3. Fetch full profile from Postgres
 	user, err := h.userStore.GetUserByID(r.Context(), userID)
-	if err != nil {
-		http.Error(w, "User not found", http.StatusUnauthorized)
+	if err != nil || user == nil {
+		writeJSONError(w, "User not found", http.StatusUnauthorized)
 		return
 	}
 
-	// 4. Send 200 OK JSON response
-	res := AutoLoginResponse{
-		User: UserResponse{
-			ID:               user.ID,
-			Username:         user.Username,
-			FullName:         user.FullName,
-			Email:            user.Email,
-			CodeforcesHandle: user.CodeforcesHandle,
-			OnboardingStep:   user.OnboardingStep,
-		},
+	var activeMatchID *int
+	if status, err := h.sessionStore.GetPlayerStatus(r.Context(), userID); err == nil && strings.HasPrefix(status, "IN_MATCH:") {
+		mIDStr := strings.TrimPrefix(status, "IN_MATCH:")
+		if mID, err := strconv.Atoi(mIDStr); err == nil {
+			if m, err := h.userStore.GetMatchByID(r.Context(), mID); err == nil && m != nil && m.Status == "in_progress" {
+				activeMatchID = &mID
+			} else {
+				_ = h.sessionStore.ClearPlayerInMatch(r.Context(), userID)
+			}
+		}
 	}
 
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusOK)
-	json.NewEncoder(w).Encode(res)
+	writeJSON(w, http.StatusOK, AutoLoginResponse{
+		User:          toUserResponse(user),
+		ActiveMatchID: activeMatchID,
+	})
 }
 
-// FIX: Added HandleLogout method
 func (h *AuthHandler) HandleLogout(w http.ResponseWriter, r *http.Request) {
-	// 1. Read session cookie
-	cookie, err := r.Cookie("session_id")
-	if err != nil {
-		http.Error(w, "Not logged in", http.StatusUnauthorized)
+	token := extractSessionToken(r, false)
+	if token == "" {
+		writeJSONError(w, "Not logged in", http.StatusUnauthorized)
 		return
 	}
 
-	// 2. Invalidate session in Redis
-	if err := h.sessionStore.DeleteSession(r.Context(), cookie.Value); err != nil {
+	if err := h.sessionStore.DeleteSession(r.Context(), token); err != nil {
 		log.Printf("Warning: failed to delete session in Redis: %v\n", err)
 	}
 
-	// 3. Instruct browser to destroy cookie (MaxAge: -1 kills it immediately)
 	setSessionCookie(w, r, "", -1)
 
-	// 4. Send 200 OK Response
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusOK)
-	json.NewEncoder(w).Encode(LogoutResponse{
+	writeJSON(w, http.StatusOK, LogoutResponse{
 		Message: "Logged out successfully",
+	})
+}
+
+type UpdateProfileRequest struct {
+	FullName string `json:"full_name"`
+	Email    string `json:"email"`
+}
+
+// PUT /api/auth/profile - Updates user full name and email
+func (h *AuthHandler) HandleUpdateProfile(w http.ResponseWriter, r *http.Request) {
+	userID, _, err := authenticateRequest(r, h.sessionStore)
+	if err != nil {
+		writeJSONError(w, "Unauthorized: "+err.Error(), http.StatusUnauthorized)
+		return
+	}
+
+	var req UpdateProfileRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSONError(w, "Invalid JSON body", http.StatusBadRequest)
+		return
+	}
+
+	fullName := strings.TrimSpace(req.FullName)
+	email := strings.ToLower(strings.TrimSpace(req.Email))
+	if len(fullName) < 3 || len(fullName) > 50 || email == "" {
+		writeJSONError(w, "Full name must be 3-50 characters and email cannot be empty", http.StatusBadRequest)
+		return
+	}
+
+	if !isEmailValid(email) {
+		writeJSONError(w, "Invalid email address format", http.StatusBadRequest)
+		return
+	}
+
+	existingUser, _ := h.userStore.GetUserByEmail(r.Context(), email)
+	if existingUser != nil && existingUser.ID != userID {
+		writeJSONError(w, "Email is already taken by another account", http.StatusConflict)
+		return
+	}
+
+	if err := h.userStore.UpdateUserProfile(r.Context(), userID, fullName, email); err != nil {
+		writeJSONError(w, fmt.Sprintf("Failed to update profile: %v", err), http.StatusInternalServerError)
+		return
+	}
+
+	updatedUser, err := h.userStore.GetUserByID(r.Context(), userID)
+	if err != nil || updatedUser == nil {
+		writeJSONError(w, "Failed to load updated user", http.StatusInternalServerError)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"message": "Profile updated successfully",
+		"user":    toUserResponse(updatedUser),
 	})
 }

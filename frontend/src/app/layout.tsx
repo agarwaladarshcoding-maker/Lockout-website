@@ -1,5 +1,10 @@
 import type { Metadata, Viewport } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
+import "./layers.css";
+import "@astryxdesign/core/reset.css";
+import "@astryxdesign/core/astryx.css";
+import "@astryxdesign/theme-neutral/theme.css";
+import "@astryxdesign/theme-neutral/fonts.css";
 import "./globals.css";
 import { ThemeProvider } from "@/context/ThemeContext";
 
@@ -23,7 +28,7 @@ export const metadata: Metadata = {
 };
 
 export const viewport: Viewport = {
-  themeColor: "#f8fafc",
+  themeColor: "#fff7ed",
   width: "device-width",
   initialScale: 1,
   maximumScale: 5,
@@ -37,7 +42,7 @@ export default function RootLayout({
   return (
     <html lang="en" className="h-full antialiased" suppressHydrationWarning>
       <body
-        className={`${geistSans.variable} ${geistMono.variable} min-h-screen bg-slate-50 text-slate-900 dark:bg-[#0d0f15] dark:text-[#f8fafc] antialiased selection:bg-indigo-500/25 selection:text-indigo-900 dark:selection:text-white transition-colors duration-200`}
+        className={`${geistSans.variable} ${geistMono.variable} min-h-screen bg-[radial-gradient(circle_at_50%_18%,_#fed7aa_0%,_#ffedd5_35%,_#fff7ed_70%,_#fef4ea_100%)] text-slate-900 antialiased selection:bg-orange-500/25 selection:text-orange-950`}
       >
         <ThemeProvider>{children}</ThemeProvider>
       </body>

@@ -6,7 +6,7 @@ import AuthPage from "@/components/auth/AuthPage";
 import CodeforcesVerification from "@/components/verification/CodeforcesVerification";
 import Dashboard from "@/components/dashboard/Dashboard";
 import MatchRoom from "@/components/match/MatchRoom";
-import { AuthMode, DashboardView, UserProfile } from "@/types";
+import { DashboardView, UserProfile } from "@/types";
 import { api } from "@/lib/api";
 
 function LockoutAppController() {
@@ -14,6 +14,7 @@ function LockoutAppController() {
   const screenParam = searchParams.get("screen");
   const viewParam = searchParams.get("view");
   const phaseParam = searchParams.get("phase");
+  const handleParam = searchParams.get("handle");
 
   type ScreenState = "auth" | "verification" | "dashboard";
 
@@ -55,6 +56,9 @@ function LockoutAppController() {
             setScreen("verification");
           } else {
             setScreen("dashboard");
+            if (typeof res.active_match_id === "number" && res.active_match_id > 0) {
+              setActiveMatchId(res.active_match_id);
+            }
           }
         }
       })
@@ -63,24 +67,46 @@ function LockoutAppController() {
       });
   }, []);
 
+  // Clean up ?screen= query parameters so the home page and dashboard URL stays clean as /
+  useEffect(() => {
+    if (typeof window !== "undefined") {
+      const url = new URL(window.location.href);
+      if (url.searchParams.has("screen")) {
+        url.searchParams.delete("screen");
+        const newSearch = url.searchParams.toString();
+        const cleanUrl = url.pathname + (newSearch ? `?${newSearch}` : "");
+        window.history.replaceState({}, "", cleanUrl);
+      }
+    }
+  }, [screen]);
+
   function handleAuthSuccess(user: UserProfile, requiresVerification: boolean) {
     setProfile(user);
     if (requiresVerification) {
       setScreen("verification");
     } else {
       setScreen("dashboard");
+      if (typeof window !== "undefined") {
+        window.history.replaceState({}, "", "/");
+      }
     }
   }
 
   function handleVerificationComplete(handle: string) {
     setProfile((prev) => ({ ...prev, codeforcesHandle: handle }));
     setScreen("dashboard");
+    if (typeof window !== "undefined") {
+      window.history.replaceState({}, "", "/");
+    }
   }
 
   function handleLogout() {
     api.logout().catch(() => {});
     setScreen("auth");
     setActiveMatchId(null);
+    if (typeof window !== "undefined") {
+      window.history.replaceState({}, "", "/");
+    }
   }
 
   // If inside a live match, render the real-time match room
@@ -97,7 +123,7 @@ function LockoutAppController() {
   if (screen === "verification") {
     return (
       <CodeforcesVerification
-        defaultHandle={profile.codeforcesHandle}
+        defaultHandle={handleParam || profile.codeforcesHandle}
         initialPhase={phaseParam === "challenge" || phaseParam === "success" ? phaseParam : "handle"}
         onBack={() => setScreen("auth")}
         onComplete={handleVerificationComplete}
@@ -128,10 +154,10 @@ export default function Page() {
   return (
     <Suspense
       fallback={
-        <div className="min-h-screen w-full flex items-center justify-center bg-[#0a0c10]">
+        <div className="min-h-screen w-full flex items-center justify-center bg-[radial-gradient(circle_at_50%_18%,_#fed7aa_0%,_#ffedd5_35%,_#fff7ed_70%,_#fef4ea_100%)]">
           <div className="flex flex-col items-center gap-3">
-            <div className="h-8 w-8 rounded-full border-2 border-indigo-500/30 border-t-indigo-500 animate-spin" />
-            <span className="text-xs font-mono text-slate-400">Loading Lockout...</span>
+            <div className="h-8 w-8 rounded-full border-2 border-orange-500/30 border-t-orange-500 animate-spin" />
+            <span className="text-xs font-mono text-slate-500">Loading Lockout...</span>
           </div>
         </div>
       }

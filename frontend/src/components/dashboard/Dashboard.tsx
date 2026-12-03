@@ -8,9 +8,9 @@ import HistoryView from "./HistoryView";
 import NotificationsView from "./NotificationsView";
 import SettingsView from "./SettingsView";
 import SignOutModal from "./SignOutModal";
-import { DashboardView, UserProfile } from "@/types";
+import { DashboardView, IncomingChallengeData, UserProfile } from "@/types";
 import { api } from "@/lib/api";
-import { Clock, Swords, Trophy, X } from "lucide-react";
+import { AlertCircle, Swords, X } from "lucide-react";
 
 interface DashboardProps {
   initialProfile: UserProfile;
@@ -29,29 +29,40 @@ export default function Dashboard({
   const [profile, setProfile] = useState<UserProfile>(initialProfile);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [isSignOutModalOpen, setIsSignOutModalOpen] = useState(false);
-  const [incomingChallenge, setIncomingChallenge] = useState<any | null>(null);
+  const [incomingChallenge, setIncomingChallenge] = useState<IncomingChallengeData | null>(null);
   const [isAccepting, setIsAccepting] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
 
-  // Poll for incoming challenges every 3 seconds
+  // Poll for incoming challenges immediately on mount and every 3 seconds
   useEffect(() => {
-    const interval = setInterval(async () => {
+    let active = true;
+
+    async function checkIncoming() {
       try {
         const challenge = await api.getPendingChallenge();
+        if (!active) return;
         if (challenge && challenge.status === "pending") {
           setIncomingChallenge(challenge);
         } else {
           setIncomingChallenge(null);
         }
       } catch {
-        // Ignore network glitches
+        // Ignore transient network glitches
       }
-    }, 3000);
+    }
 
-    return () => clearInterval(interval);
+    checkIncoming();
+    const interval = setInterval(checkIncoming, 3000);
+
+    return () => {
+      active = false;
+      clearInterval(interval);
+    };
   }, []);
 
   async function handleAccept() {
     setIsAccepting(true);
+    setActionError(null);
     try {
       const res = await api.acceptChallenge();
       setIsAccepting(false);
@@ -59,28 +70,33 @@ export default function Dashboard({
       if (res?.match_id) {
         onEnterMatch?.(res.match_id);
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       setIsAccepting(false);
-      alert(err.message || "Failed to accept challenge");
+      const msg = err instanceof Error ? err.message : "Failed to accept challenge";
+      setActionError(msg);
     }
   }
 
   async function handleDecline() {
+    setActionError(null);
     try {
       await api.declineChallenge();
       setIncomingChallenge(null);
-    } catch (err: any) {
-      alert(err.message || "Failed to decline challenge");
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : "Failed to decline challenge";
+      setActionError(msg);
     }
   }
 
+  const unreadCount = incomingChallenge ? 1 : 0;
+
   return (
-    <div className="min-h-screen w-full bg-slate-50 text-slate-900 transition-colors duration-200 dark:bg-[#0d0f15] dark:text-[#f8fafc] flex">
+    <div className="min-h-screen w-full bg-[radial-gradient(circle_at_50%_18%,_#fed7aa_0%,_#ffedd5_35%,_#fff7ed_70%,_#fef4ea_100%)] text-slate-900 flex">
       {/* 1. Sidebar (Persistent on Desktop, Slide-Over Drawer on Mobile) */}
       <Sidebar
         activeView={activeView}
         profile={profile}
-        unreadCount={2}
+        unreadCount={unreadCount}
         mobileOpen={mobileMenuOpen}
         onSelectView={setActiveView}
         onCloseMobile={() => setMobileMenuOpen(false)}
@@ -93,39 +109,61 @@ export default function Dashboard({
         <Header
           activeView={activeView}
           profile={profile}
-          unreadNotificationsCount={2}
+          unreadNotificationsCount={unreadCount}
           onOpenMobileMenu={() => setMobileMenuOpen(true)}
           onSelectView={setActiveView}
         />
 
+        {/* Inline Action Error Banner */}
+        {actionError && (
+          <div
+            role="alert"
+            className="mx-6 sm:mx-8 lg:mx-10 mt-6 p-4 rounded-2xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-semibold flex items-center justify-between gap-3 animate-fade-in"
+          >
+            <div className="flex items-center gap-2.5">
+              <AlertCircle className="h-4 w-4 text-rose-600 flex-none" />
+              <span>{actionError}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setActionError(null)}
+              aria-label="Dismiss error"
+              className="p-1 rounded-lg hover:bg-rose-100 text-rose-600 cursor-pointer"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        )}
+
         {/* Incoming Challenge Alert Banner */}
         {incomingChallenge && (
-          <div className="mx-4 sm:mx-6 lg:mx-8 mt-4 p-4 rounded-2xl bg-indigo-600 text-white shadow-xl shadow-indigo-600/20 flex flex-col sm:flex-row sm:items-center justify-between gap-4 animate-fade-in z-20">
-            <div className="flex items-center gap-3">
-              <div className="h-10 w-10 rounded-xl bg-white/10 flex items-center justify-center flex-none">
+          <div className="mx-6 sm:mx-8 lg:mx-10 mt-6 p-5 rounded-2xl bg-gradient-to-r from-orange-600 via-rose-600 to-indigo-600 text-white shadow-xl shadow-orange-600/20 flex flex-col sm:flex-row sm:items-center justify-between gap-4 animate-fade-in z-20">
+            <div className="flex items-center gap-3.5">
+              <div className="h-11 w-11 rounded-2xl bg-white/20 flex items-center justify-center flex-none backdrop-blur-xs">
                 <Swords className="h-5 w-5 text-white" />
               </div>
               <div>
-                <span className="text-[10px] font-bold uppercase tracking-wider text-indigo-200">
-                  Incoming Match Challenge!
+                <span className="text-[10px] font-bold uppercase tracking-wider text-orange-200 block">
+                  Incoming Match Challenge
                 </span>
-                <p className="text-sm font-bold">
+                <p className="text-sm font-bold mt-0.5">
                   @{incomingChallenge.challenger_username} challenged you to a {incomingChallenge.match_duration}-minute match ({incomingChallenge.start_score}+ rating).
                 </p>
               </div>
             </div>
 
-            <div className="flex items-center gap-2 self-end sm:self-center">
+            <div className="flex items-center gap-2.5 self-end sm:self-center">
               <button
                 onClick={handleDecline}
-                className="px-4 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-white font-semibold text-xs transition"
+                disabled={isAccepting}
+                className="px-4 py-2 rounded-xl bg-white/15 hover:bg-white/25 text-white font-semibold text-xs transition cursor-pointer disabled:opacity-50"
               >
                 Decline
               </button>
               <button
                 onClick={handleAccept}
                 disabled={isAccepting}
-                className="px-5 py-2 rounded-xl bg-white text-indigo-600 hover:bg-indigo-50 font-bold text-xs transition shadow-md disabled:opacity-50"
+                className="px-5 py-2 rounded-xl bg-white text-orange-600 hover:bg-orange-50 font-bold text-xs transition shadow-md disabled:opacity-50 cursor-pointer"
               >
                 {isAccepting ? "Starting..." : "Accept Challenge"}
               </button>
@@ -134,12 +172,19 @@ export default function Dashboard({
         )}
 
         {/* Dynamic View Body */}
-        <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto animate-fade-in">
+        <main className="flex-1 p-6 sm:p-8 lg:p-10 max-w-7xl w-full mx-auto animate-fade-in">
           {activeView === "challenge" && (
             <ChallengeBuilder profile={profile} onEnterMatch={onEnterMatch} />
           )}
           {activeView === "history" && <HistoryView />}
-          {activeView === "notifications" && <NotificationsView />}
+          {activeView === "notifications" && (
+            <NotificationsView
+              incomingChallenge={incomingChallenge}
+              isAccepting={isAccepting}
+              onAcceptChallenge={handleAccept}
+              onDeclineChallenge={handleDecline}
+            />
+          )}
           {activeView === "settings" && (
             <SettingsView profile={profile} onUpdateProfile={setProfile} />
           )}

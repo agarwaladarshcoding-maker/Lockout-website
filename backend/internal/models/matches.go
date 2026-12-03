@@ -23,3 +23,12 @@ type Match struct {
 	StartedAt        time.Time  `json:"started_at"`
 	EndedAt          *time.Time `json:"ended_at"`
 }
+
+type MatchHistoryItem struct {
+	ID           string `json:"id"`
+	Opponent     string `json:"opponent"`
+	Format       string `json:"format"`
+	Result       string `json:"result"` // "Won", "Lost", "Draw"
+	RatingChange string `json:"ratingChange"`
+	Date         string `json:"date"`
+}

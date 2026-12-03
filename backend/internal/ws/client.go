@@ -15,19 +15,21 @@ const (
 	maxMessageSize = 512 * 1024          // 512 KB
 )
 
-// Client represents a single connected player or spectator in a match
+// Client represents a single connected player in a match
 type Client struct {
 	UserID   int
 	Username string
+	CFHandle string
 	Room     *Room
 	Conn     *websocket.Conn
 	Send     chan []byte
 }
 
-func NewClient(userID int, username string, room *Room, conn *websocket.Conn) *Client {
+func NewClient(userID int, username, cfHandle string, room *Room, conn *websocket.Conn) *Client {
 	return &Client{
 		UserID:   userID,
 		Username: username,
+		CFHandle: cfHandle,
 		Room:     room,
 		Conn:     conn,
 		Send:     make(chan []byte, 256),
@@ -42,10 +44,13 @@ type ClaimPayload struct {
 	SubmissionTime int64  `json:"submission_time"`
 }
 
-// readPump listens for incoming messages from the browser wire
+// ReadPump listens for incoming messages from the browser wire
 func (c *Client) ReadPump() {
 	defer func() {
-		c.Room.Unregister <- c
+		select {
+		case c.Room.Unregister <- c:
+		case <-c.Room.Done():
+		}
 		c.Conn.Close()
 	}()
 
@@ -69,19 +74,26 @@ func (c *Client) ReadPump() {
 
 		var claim ClaimPayload
 		if err := json.Unmarshal(message, &claim); err == nil && claim.Type == "CLAIM_SUBMISSION" {
-			c.Room.Actions <- Action{
+			action := Action{
 				Type:           "CLAIM",
 				UserID:         c.UserID,
 				Username:       c.Username,
+				CFHandle:       c.CFHandle,
 				ProblemID:      claim.ProblemID,
 				SubmissionID:   claim.SubmissionID,
 				SubmissionTime: claim.SubmissionTime,
+				Client:         c,
+			}
+			select {
+			case c.Room.Actions <- action:
+			case <-c.Room.Done():
+				return
 			}
 		}
 	}
 }
 
-// writePump reads messages from c.Send and writes them onto the WebSocket wire
+// WritePump reads messages from c.Send and writes them onto the WebSocket wire
 func (c *Client) WritePump() {
 	ticker := time.NewTicker(pingPeriod)
 	defer func() {
@@ -125,4 +137,3 @@ func (c *Client) WritePump() {
 		}
 	}
 }
-

@@ -1,0 +1,38 @@
+services:
+  - type: web
+    name: lockout-backend
+    runtime: go
+    plan: free
+    region: oregon
+    rootDir: backend
+    buildCommand: go build -o server .
+    startCommand: ./server
+    healthCheckPath: /api/health
+    envVars:
+      - key: GOTOOLCHAIN
+        value: auto
+      - key: DATABASE_URL
+        fromDatabase:
+          name: lockout-db
+          property: connectionString
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: lockout-redis
+          property: connectionString
+      - key: ALLOWED_ORIGINS
+        value: https://*.vercel.app,http://localhost:3000
+
+  - type: keyvalue
+    name: lockout-redis
+    plan: free
+    region: oregon
+    maxmemoryPolicy: allkeys-lru
+    ipAllowList: []
+
+databases:
+  - name: lockout-db
+    plan: free
+    region: oregon
+    databaseName: lockout
+    user: lockout_user

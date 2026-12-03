@@ -1,71 +1,124 @@
+import { ApiUser, IncomingChallengeData, MatchHistoryItem } from "@/types";
+
 /**
  * API client for Lockout Backend
- * Automatically handles CORS credentials (cookies) and baseURL configuration.
+ * Automatically handles CORS credentials (cookies), Bearer fallback for strict
+ * third-party cookie browsers, and baseURL configuration.
  */
 
 const RAW_API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8080";
 export const API_BASE = RAW_API_URL.replace(/\/+$/, "");
+const TOKEN_STORAGE_KEY = "lockout_session_token";
+
+function getStoredToken(): string | null {
+  if (typeof window === "undefined") return null;
+  try {
+    return window.sessionStorage.getItem(TOKEN_STORAGE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function setStoredToken(token?: string | null) {
+  if (typeof window === "undefined") return;
+  try {
+    if (token) {
+      window.sessionStorage.setItem(TOKEN_STORAGE_KEY, token);
+    } else {
+      window.sessionStorage.removeItem(TOKEN_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore storage restriction errors
+  }
+}
 
 export function getWebSocketURL(matchId: number): string {
+  let base: string;
   if (process.env.NEXT_PUBLIC_WS_URL) {
-    return `${process.env.NEXT_PUBLIC_WS_URL.replace(/\/+$/, "")}/ws/matches/${matchId}`;
+    base = `${process.env.NEXT_PUBLIC_WS_URL.replace(/\/+$/, "")}/ws/matches/${matchId}`;
+  } else {
+    const wsProto = API_BASE.startsWith("https://") ? "wss://" : "ws://";
+    const host = API_BASE.replace(/^https?:\/\//, "");
+    base = `${wsProto}${host}/ws/matches/${matchId}`;
   }
-  // Infer WS protocol from HTTP URL
-  const wsProto = API_BASE.startsWith("https://") ? "wss://" : "ws://";
-  const host = API_BASE.replace(/^https?:\/\//, "");
-  return `${wsProto}${host}/ws/matches/${matchId}`;
+  const token = getStoredToken();
+  return token ? `${base}?token=${encodeURIComponent(token)}` : base;
 }
 
 async function request<T>(endpoint: string, options: RequestInit = {}): Promise<T> {
   const url = `${API_BASE}${endpoint}`;
-  const headers = {
+  const token = getStoredToken();
+  const headers: Record<string, string> = {
     "Content-Type": "application/json",
-    ...(options.headers || {}),
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    ...((options.headers as Record<string, string>) || {}),
   };
 
   const response = await fetch(url, {
     ...options,
     headers,
-    credentials: "include", // CRITICAL for session_id cookies
+    credentials: "include",
   });
 
   if (response.status === 204) {
     return null as unknown as T;
   }
 
-  const data = await response.json().catch(() => null);
+  const rawText = await response.text().catch(() => "");
+  let data: Record<string, unknown> | null = null;
+  if (rawText) {
+    try {
+      data = JSON.parse(rawText) as Record<string, unknown>;
+    } catch {
+      data = null;
+    }
+  }
 
   if (!response.ok) {
-    const errorMsg = data?.error || data?.message || `Request failed with status ${response.status}`;
+    const errorMsg =
+      (typeof data?.error === "string" && data.error) ||
+      (typeof data?.message === "string" && data.message) ||
+      (rawText.trim() ? rawText.trim() : `Request failed with status ${response.status}`);
     throw new Error(errorMsg);
   }
 
-  return data as T;
+  return data as unknown as T;
 }
 
 export const api = {
   // Authentication
-  signUp: (username: string, fullName: string, email: string, password: string) =>
-    request<{ user: any }>("/api/auth/signup", {
+  signUp: async (username: string, fullName: string, email: string, password: string) => {
+    const res = await request<{ user: ApiUser; token?: string }>("/api/auth/signup", {
       method: "POST",
       body: JSON.stringify({ username, full_name: fullName, email, password }),
-    }),
+    });
+    if (res.token) setStoredToken(res.token);
+    return res;
+  },
 
-  signIn: (email: string, password: string) =>
-    request<{ user: any }>("/api/auth/signin", {
+  signIn: async (email: string, password: string, rememberMe = true) => {
+    const res = await request<{ user: ApiUser; token?: string }>("/api/auth/signin", {
       method: "POST",
-      body: JSON.stringify({ email, password }),
-    }),
+      body: JSON.stringify({ email, password, remember_me: rememberMe }),
+    });
+    if (res.token) setStoredToken(res.token);
+    return res;
+  },
 
   getMe: () =>
-    request<{ user: any }>("/api/auth/me", {
+    request<{ user: ApiUser; active_match_id?: number }>("/api/auth/me", {
       method: "GET",
     }),
 
-  logout: () =>
-    request<{ message: string }>("/api/auth/logout", {
-      method: "POST",
-    }),
+  logout: async () => {
+    try {
+      return await request<{ message: string }>("/api/auth/logout", {
+        method: "POST",
+      });
+    } finally {
+      setStoredToken(null);
+    }
+  },
 
   // Codeforces Onboarding Verification
   startCFVerification: (handle: string) =>
@@ -78,8 +131,20 @@ export const api = {
     ),
 
   verifyCF: () =>
-    request<{ message: string; user: any }>("/api/onboarding/codeforces/verify", {
+    request<{ message: string; user: ApiUser }>("/api/onboarding/codeforces/verify", {
       method: "POST",
+    }),
+
+  directLinkCF: (handle: string) =>
+    request<{ message: string; user: ApiUser }>("/api/onboarding/codeforces/direct-link", {
+      method: "POST",
+      body: JSON.stringify({ codeforces_handle: handle }),
+    }),
+
+  updateProfile: (fullName: string, email: string) =>
+    request<{ message: string; user: ApiUser }>("/api/auth/profile", {
+      method: "PUT",
+      body: JSON.stringify({ full_name: fullName, email }),
     }),
 
   // 1v1 Challenges
@@ -99,20 +164,13 @@ export const api = {
       }
     ),
 
+  cancelChallenge: (challengeId: string) =>
+    request<{ message: string }>(`/api/challenges/cancel?id=${encodeURIComponent(challengeId)}`, {
+      method: "POST",
+    }),
+
   getPendingChallenge: () =>
-    request<{
-      challenge_id: string;
-      challenger_id: number;
-      challenger_username: string;
-      opponent_id: number;
-      opponent_username: string;
-      start_score: number;
-      match_duration: number;
-      num_problems: number;
-      tiebreaker: boolean;
-      status: string;
-      expires_at: number;
-    } | null>("/api/challenges/pending", {
+    request<IncomingChallengeData | null>("/api/challenges/pending", {
       method: "GET",
     }),
 
@@ -135,5 +193,10 @@ export const api = {
     }>(`/api/challenges/status?id=${encodeURIComponent(challengeId)}`, {
       method: "GET",
     }),
-};
 
+  // Match History
+  getMatchHistory: () =>
+    request<{ matches: MatchHistoryItem[] }>("/api/matches/history", {
+      method: "GET",
+    }),
+};

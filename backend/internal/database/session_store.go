@@ -33,11 +33,16 @@ type SessionStore interface {
 
 	// Challenge & Matchmaking methods
 	IsPlayerBusy(ctx context.Context, userID int) (bool, error)
+	GetPlayerStatus(ctx context.Context, userID int) (string, error)
 	CreatePendingChallenge(ctx context.Context, challengeID string, challengerID, opponentID int, challengeJSON []byte, ttl time.Duration) error
+	UpdateChallengeData(ctx context.Context, challengeID string, opponentID int, challengeJSON []byte, ttl time.Duration) error
 	GetIncomingChallenge(ctx context.Context, userID int) (string, error)
 	GetChallengeData(ctx context.Context, challengeID string) ([]byte, error)
 	ClearChallenge(ctx context.Context, challengeID string, challengerID, opponentID int) error
 	SetPlayerInMatch(ctx context.Context, userID int, matchID int) error
+	ClearPlayerInMatch(ctx context.Context, userID int) error
+	StoreMatchProblems(ctx context.Context, matchID int, problemsJSON []byte, ttl time.Duration) error
+	GetMatchProblems(ctx context.Context, matchID int) ([]byte, error)
 }
 
 func (s *RedisSessionStore) CreateSession(ctx context.Context, token string, userID int, ttl time.Duration) error {
@@ -95,6 +100,19 @@ func (s *RedisSessionStore) IsPlayerBusy(ctx context.Context, userID int) (bool,
 	return count > 0, nil
 }
 
+// Retrieves the current player status string (e.g. "IN_MATCH:1", "CHALLENGING", "CHALLENGED")
+func (s *RedisSessionStore) GetPlayerStatus(ctx context.Context, userID int) (string, error) {
+	key := fmt.Sprintf("player:%d:status", userID)
+	val, err := s.client.Get(ctx, key).Result()
+	if err != nil {
+		if err == redis.Nil {
+			return "", nil
+		}
+		return "", err
+	}
+	return val, nil
+}
+
 // Stores the challenge and sets status flags for both players (TTL 5 minutes)
 func (s *RedisSessionStore) CreatePendingChallenge(ctx context.Context, challengeID string, challengerID, opponentID int, challengeJSON []byte, ttl time.Duration) error {
 	// 1. Save full challenge payload
@@ -108,10 +126,23 @@ func (s *RedisSessionStore) CreatePendingChallenge(ctx context.Context, challeng
 	}
 
 	// 3. Mark both players as busy in Redis
-	s.client.Set(ctx, fmt.Sprintf("player:%d:status", challengerID), "CHALLENGING", ttl)
-	s.client.Set(ctx, fmt.Sprintf("player:%d:status", opponentID), "CHALLENGED", ttl)
+	if err := s.client.Set(ctx, fmt.Sprintf("player:%d:status", challengerID), "CHALLENGING", ttl).Err(); err != nil {
+		return err
+	}
+	if err := s.client.Set(ctx, fmt.Sprintf("player:%d:status", opponentID), "CHALLENGED", ttl).Err(); err != nil {
+		return err
+	}
 
 	return nil
+}
+
+// UpdateChallengeData updates the challenge payload (e.g. marking it accepted) and clears
+// the opponent's incoming challenge pointer without overwriting IN_MATCH player statuses.
+func (s *RedisSessionStore) UpdateChallengeData(ctx context.Context, challengeID string, opponentID int, challengeJSON []byte, ttl time.Duration) error {
+	if err := s.client.Set(ctx, "challenge:"+challengeID, challengeJSON, ttl).Err(); err != nil {
+		return err
+	}
+	return s.client.Del(ctx, fmt.Sprintf("player:%d:incoming", opponentID)).Err()
 }
 
 // Retrieves the active challenge ID waiting for this user (for polling)
@@ -150,4 +181,26 @@ func (s *RedisSessionStore) ClearChallenge(ctx context.Context, challengeID stri
 func (s *RedisSessionStore) SetPlayerInMatch(ctx context.Context, userID int, matchID int) error {
 	key := fmt.Sprintf("player:%d:status", userID)
 	return s.client.Set(ctx, key, fmt.Sprintf("IN_MATCH:%d", matchID), 3*time.Hour).Err()
+}
+
+// Clears player status when match concludes or player leaves
+func (s *RedisSessionStore) ClearPlayerInMatch(ctx context.Context, userID int) error {
+	key := fmt.Sprintf("player:%d:status", userID)
+	return s.client.Del(ctx, key).Err()
+}
+
+// Stores the generated problems for a match in Redis
+func (s *RedisSessionStore) StoreMatchProblems(ctx context.Context, matchID int, problemsJSON []byte, ttl time.Duration) error {
+	key := fmt.Sprintf("match:%d:problems", matchID)
+	return s.client.Set(ctx, key, problemsJSON, ttl).Err()
+}
+
+// Retrieves the stored problems for a match from Redis
+func (s *RedisSessionStore) GetMatchProblems(ctx context.Context, matchID int) ([]byte, error) {
+	key := fmt.Sprintf("match:%d:problems", matchID)
+	val, err := s.client.Get(ctx, key).Bytes()
+	if err != nil {
+		return nil, err
+	}
+	return val, nil
 }

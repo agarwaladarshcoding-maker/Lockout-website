@@ -52,6 +52,7 @@ Thumbs.db
 *.out
 backend/bin/
 backend/main-bin
+backend/server
 
 # Archive files
 *.zip

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log"
 	"net/http"
@@ -21,16 +22,21 @@ func enableCORS(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		origin := r.Header.Get("Origin")
 		if origin != "" {
-			w.Header().Set("Access-Control-Allow-Origin", origin)
-		} else {
-			w.Header().Set("Access-Control-Allow-Origin", "*")
+			if !handlers.IsOriginAllowed(origin) {
+				if r.Method == http.MethodOptions {
+					w.WriteHeader(http.StatusForbidden)
+					return
+				}
+			} else {
+				w.Header().Set("Access-Control-Allow-Origin", origin)
+				w.Header().Set("Vary", "Origin")
+				w.Header().Set("Access-Control-Allow-Credentials", "true")
+			}
 		}
-		w.Header().Set("Access-Control-Allow-Credentials", "true")
 		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
 		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, Cookie")
 		w.Header().Set("Access-Control-Expose-Headers", "Set-Cookie")
 
-		// Handle preflight browser requests
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusOK)
 			return
@@ -40,59 +46,106 @@ func enableCORS(next http.Handler) http.Handler {
 	})
 }
 
-func main() {
-	// Auto-load .env file if present
-	if data, err := os.ReadFile(".env"); err == nil {
-		for _, line := range strings.Split(string(data), "\n") {
-			line = strings.TrimSpace(line)
-			if line == "" || strings.HasPrefix(line, "#") {
-				continue
+func loadDotEnv(path string) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		parts := strings.SplitN(line, "=", 2)
+		if len(parts) != 2 {
+			continue
+		}
+		key := strings.TrimSpace(parts[0])
+		val := strings.TrimSpace(parts[1])
+		val = strings.Trim(val, `"'`)
+		if key != "" && os.Getenv(key) == "" {
+			_ = os.Setenv(key, val)
+		}
+	}
+}
+
+func buildRedisClient() (*redis.Client, error) {
+	redisURL := strings.TrimSpace(os.Getenv("REDIS_URL"))
+	if redisURL == "" {
+		addr := strings.TrimSpace(os.Getenv("REDIS_ADDR"))
+		if strings.HasPrefix(addr, "redis://") || strings.HasPrefix(addr, "rediss://") {
+			redisURL = addr
+		} else {
+			if addr == "" {
+				addr = "localhost:6379"
 			}
-			parts := strings.SplitN(line, "=", 2)
-			if len(parts) == 2 && os.Getenv(parts[0]) == "" {
-				os.Setenv(parts[0], parts[1])
-			}
+			return redis.NewClient(&redis.Options{Addr: addr}), nil
 		}
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	opts, err := redis.ParseURL(redisURL)
+	if err != nil {
+		return nil, fmt.Errorf("invalid REDIS_URL: %w", err)
+	}
+	return redis.NewClient(opts), nil
+}
+
+func resolveListenPort() string {
+	port := strings.TrimSpace(os.Getenv("PORT"))
+	if port == "" {
+		return ":8080"
+	}
+	if !strings.HasPrefix(port, ":") {
+		return ":" + port
+	}
+	return port
+}
+
+func main() {
+	loadDotEnv(".env")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
 	// 1. Connect to PostgreSQL
-	dbURL := os.Getenv("DATABASE_URL")
+	dbURL := strings.TrimSpace(os.Getenv("DATABASE_URL"))
 	if dbURL == "" {
-		dbURL = "postgres://postgres:labpass123@127.0.0.1:5432/lockout?sslmode=disable"
+		log.Fatal("❌ DATABASE_URL environment variable is required")
 	}
 
 	dbPool, err := pgxpool.New(ctx, dbURL)
 	if err != nil {
-		log.Printf("⚠️ Warning: Unable to connect to PostgreSQL (%v). Server will start, but DB routes will fail until Postgres is awake.\n", err)
-	} else if err := dbPool.Ping(ctx); err != nil {
-		log.Printf("⚠️ Warning: PostgreSQL ping failed (%v).\n", err)
+		log.Fatalf("❌ Unable to create PostgreSQL pool: %v", err)
+	}
+	defer dbPool.Close()
+
+	if err := dbPool.Ping(ctx); err != nil {
+		log.Printf("⚠️ Warning: PostgreSQL ping failed (%v). Retrying on requests.\n", err)
 	} else {
-		fmt.Println(" Connected to PostgreSQL successfully")
-		defer dbPool.Close()
+		fmt.Println("✅ Connected to PostgreSQL successfully")
 	}
 
 	// 2. Connect to Redis
-	redisAddr := os.Getenv("REDIS_ADDR")
-	if redisAddr == "" {
-		redisAddr = "localhost:6379"
+	rdb, err := buildRedisClient()
+	if err != nil {
+		log.Fatalf("❌ Redis configuration error: %v", err)
 	}
-
-	rdb := redis.NewClient(&redis.Options{
-		Addr: redisAddr,
-	})
 	defer rdb.Close()
 
 	if err := rdb.Ping(ctx).Err(); err != nil {
-		log.Printf("⚠️ Warning: Redis ping failed (%v). Start Redis on %s.\n", err, redisAddr)
+		log.Printf("⚠️ Warning: Redis ping failed (%v).\n", err)
 	} else {
-		fmt.Println(" Connected to Redis successfully")
+		fmt.Println("✅ Connected to Redis successfully")
 	}
 
-	// 3. Initialize Stores, Hub & Handlers
+	// 3. Initialize Stores & Ensure Schema
 	userStore := database.NewPostgresUserStore(dbPool)
+	if err := userStore.EnsureSchema(ctx); err != nil {
+		log.Printf("⚠️ Warning: Failed to ensure database schema (%v).\n", err)
+	} else {
+		fmt.Println("✅ Database schema verified")
+	}
+
 	sessionStore := database.NewRedisSessionStore(rdb)
 	hub := ws.NewHub()
 
@@ -107,17 +160,23 @@ func main() {
 	mux.HandleFunc("POST /api/auth/signin", authHandler.HandleSignIn)
 	mux.HandleFunc("GET /api/auth/me", authHandler.HandleAutoLogin)
 	mux.HandleFunc("POST /api/auth/logout", authHandler.HandleLogout)
+	mux.HandleFunc("PUT /api/auth/profile", authHandler.HandleUpdateProfile)
 
 	// Codeforces Verification Endpoints
 	mux.HandleFunc("POST /api/onboarding/codeforces/start", authHandler.HandleStartCFVerification)
 	mux.HandleFunc("POST /api/onboarding/codeforces/verify", authHandler.HandleVerifyCF)
+	mux.HandleFunc("POST /api/onboarding/codeforces/direct-link", authHandler.HandleDirectLinkCF)
 
 	// 1v1 Challenge & Matchmaking Endpoints
 	mux.HandleFunc("POST /api/challenges", authHandler.ChallengeNew)
 	mux.HandleFunc("GET /api/challenges/pending", authHandler.HandleGetPendingChallenge)
 	mux.HandleFunc("POST /api/challenges/decline", authHandler.HandleDeclineChallenge)
 	mux.HandleFunc("POST /api/challenges/accept", authHandler.HandleAcceptChallenge)
+	mux.HandleFunc("POST /api/challenges/cancel", authHandler.HandleCancelChallenge)
 	mux.HandleFunc("GET /api/challenges/status", authHandler.HandleGetChallengeStatus)
+
+	// Match History
+	mux.HandleFunc("GET /api/matches/history", authHandler.HandleGetMatchHistory)
 
 	// Codeforces Problem Picker
 	mux.HandleFunc("POST /api/problems/pick", authHandler.HandleProblemPicker)
@@ -127,16 +186,33 @@ func main() {
 
 	// Health Check
 	mux.HandleFunc("GET /api/health", func(w http.ResponseWriter, r *http.Request) {
+		pingCtx, pingCancel := context.WithTimeout(r.Context(), 2*time.Second)
+		defer pingCancel()
+
+		dbStatus := "ok"
+		if err := dbPool.Ping(pingCtx); err != nil {
+			dbStatus = "error"
+		}
+		redisStatus := "ok"
+		if err := rdb.Ping(pingCtx).Err(); err != nil {
+			redisStatus = "error"
+		}
+
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(`{"status":"ok","message":"Lockout backend is live"}`))
+		_ = json.NewEncoder(w).Encode(map[string]string{
+			"status":  "ok",
+			"message": "Lockout backend is live",
+			"db":      dbStatus,
+			"redis":   redisStatus,
+		})
 	})
 
 	// 5. Wrap with CORS Middleware & Start Server
 	handler := enableCORS(mux)
 
-	port := ":8080"
-	fmt.Printf("🚀 Lockout server running on http://localhost%s\n", port)
+	port := resolveListenPort()
+	fmt.Printf("🚀 Lockout server running on %s\n", port)
 	if err := http.ListenAndServe(port, handler); err != nil {
 		log.Fatalf("Server shutdown error: %v\n", err)
 	}

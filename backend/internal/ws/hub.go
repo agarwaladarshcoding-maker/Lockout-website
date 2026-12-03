@@ -2,6 +2,9 @@ package ws
 
 import (
 	"sync"
+	"time"
+
+	"lockout-backend/internal/database"
 )
 
 type Hub struct {
@@ -15,8 +18,17 @@ func NewHub() *Hub {
 	}
 }
 
-// Retrieves an existing active match room or initializes and spins up a new room event loop
-func (h *Hub) GetOrCreateRoom(matchID int, durationMinutes int, problems []MatchProblem, playerUsernames []string) *Room {
+// GetOrCreateRoom retrieves an existing active match room or initializes and spins up a new room event loop.
+func (h *Hub) GetOrCreateRoom(
+	matchID int,
+	durationMinutes int,
+	startedAt time.Time,
+	problems []MatchProblem,
+	playerUsernames []string,
+	playerIDs []int,
+	userStore database.UserStore,
+	sessionStore database.SessionStore,
+) *Room {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
@@ -24,13 +36,13 @@ func (h *Hub) GetOrCreateRoom(matchID int, durationMinutes int, problems []Match
 		return room
 	}
 
-	room := NewRoom(matchID, h, durationMinutes, problems, playerUsernames)
+	room := NewRoom(matchID, h, durationMinutes, startedAt, problems, playerUsernames, playerIDs, userStore, sessionStore)
 	h.rooms[matchID] = room
-	go room.Run() // Spawns single-threaded actor event-loop
+	go room.Run()
 	return room
 }
 
-// Retrieves an active room if it exists
+// GetRoom retrieves an active room if it exists.
 func (h *Hub) GetRoom(matchID int) (*Room, bool) {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
@@ -38,10 +50,9 @@ func (h *Hub) GetRoom(matchID int) (*Room, bool) {
 	return room, exists
 }
 
-// Removes a finished room from the registry
+// RemoveRoom removes a finished room from the registry.
 func (h *Hub) RemoveRoom(matchID int) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	delete(h.rooms, matchID)
 }
-
