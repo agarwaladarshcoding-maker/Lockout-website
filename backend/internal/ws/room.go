@@ -23,6 +23,8 @@ type Action struct {
 	SubmissionTime int64
 	Reason         string
 	Client         *Client
+	Opponent       string // opponent username, set by the room for claim checks
+	OpponentHandle string
 }
 
 type MatchProblem struct {
@@ -32,6 +34,8 @@ type MatchProblem struct {
 	Points    int     `json:"points"`
 	ClaimedBy *string `json:"claimed_by"`
 	ClaimedAt *string `json:"claimed_at"`
+	// Tiebreaker marks the reserve problem that stays hidden unless scores are level.
+	Tiebreaker bool `json:"tiebreaker,omitempty"`
 }
 
 type MatchState struct {
@@ -78,6 +82,10 @@ type Room struct {
 	Broadcast      chan []byte
 	Actions        chan Action
 	State          *MatchState
+	reserve        *MatchProblem     // hidden tie-breaker problem
+	suddenDeath    bool              // true once the tie-breaker is in play
+	handles        map[string]string // username -> Codeforces handle
+	duration       time.Duration
 	ctx            context.Context
 	cancel         context.CancelFunc
 }
@@ -115,6 +123,12 @@ func NewRoom(
 		players[username] = map[string]string{"status": "disconnected"}
 	}
 
+	var reserve *MatchProblem
+	if n := len(problems); n > 0 && problems[n-1].Tiebreaker {
+		last := problems[n-1]
+		reserve, problems = &last, problems[:n-1]
+	}
+
 	state := &MatchState{
 		Type:                 "MATCH_STATE",
 		MatchID:              matchID,
@@ -127,6 +141,9 @@ func NewRoom(
 	}
 
 	return &Room{
+		reserve:        reserve,
+		handles:        make(map[string]string),
+		duration:       time.Duration(durationMinutes) * time.Minute,
 		MatchID:        matchID,
 		hub:            hub,
 		userStore:      userStore,
@@ -195,6 +212,7 @@ func (r *Room) Run() {
 
 			r.players[client.UserID] = client
 			r.clients[client] = true
+			r.handles[client.Username] = client.CFHandle
 
 			if _, exists := r.State.Players[client.Username]; !exists {
 				r.State.Players[client.Username] = map[string]string{"status": "connected"}
@@ -291,6 +309,16 @@ func (r *Room) initiateClaimVerification(action Action) {
 	if targetProblem == nil || targetProblem.ClaimedBy != nil {
 		return
 	}
+	if r.suddenDeath && !targetProblem.Tiebreaker {
+		r.sendRejection(action.Client, action.ProblemID, "Only the tie-breaker problem counts now.")
+		return
+	}
+
+	for username, handle := range r.handles {
+		if username != action.Username {
+			action.Opponent, action.OpponentHandle = username, handle
+		}
+	}
 
 	if strings.TrimSpace(action.CFHandle) == "" {
 		r.sendRejection(action.Client, action.ProblemID, "No verified Codeforces handle is linked to your account.")
@@ -303,7 +331,7 @@ func (r *Room) initiateClaimVerification(action Action) {
 	}
 	r.pendingVerify[verifyKey] = true
 
-	go r.verifyClaimOnCodeforces(action)
+	go r.verifyClaimOnCodeforces(action, r.State.EndsAt)
 }
 
 func (r *Room) sendRejection(client *Client, problemID, reason string) {
@@ -338,7 +366,7 @@ func splitProblemID(id string) (int, string, bool) {
 
 // verifyClaimOnCodeforces checks the player's recent Codeforces submissions for an Accepted (OK)
 // verdict on the target problem made during the match window.
-func (r *Room) verifyClaimOnCodeforces(action Action) {
+func (r *Room) verifyClaimOnCodeforces(action Action, endsAt int64) {
 	reject := func(reason string) {
 		select {
 		case r.Actions <- Action{
@@ -358,62 +386,87 @@ func (r *Room) verifyClaimOnCodeforces(action Action) {
 		return
 	}
 
-	cfURL := fmt.Sprintf("https://codeforces.com/api/user.status?handle=%s&from=1&count=25", url.QueryEscape(action.CFHandle))
+	// Allow a tiny 5s clock skew on start and up to 180s judging grace after match end
+	minTime := r.matchStartedAt - 5
+	maxTime := endsAt + 180
+
+	mine, err := r.firstAccepted(action.CFHandle, targetContestID, targetIndex, minTime, maxTime)
+	if err != nil {
+		reject(err.Error())
+		return
+	}
+	// The first Accepted submission takes the problem, whoever presses claim first.
+	var theirs *acceptedSub
+	if action.OpponentHandle != "" {
+		if theirs, err = r.firstAccepted(action.OpponentHandle, targetContestID, targetIndex, minTime, maxTime); err != nil {
+			reject(err.Error())
+			return
+		}
+	}
+
+	winner, sub := action.Username, mine
+	if theirs != nil && (mine == nil || theirs.at < mine.at) {
+		winner, sub = action.Opponent, theirs
+	}
+	if sub == nil {
+		reject(fmt.Sprintf("No Accepted (AC) submission found on %s for @%s during this match.", action.ProblemID, action.CFHandle))
+		return
+	}
+	select {
+	case r.Actions <- Action{
+		Type:           "CLAIM_VERIFIED",
+		UserID:         action.UserID,
+		Username:       winner,
+		ProblemID:      action.ProblemID,
+		SubmissionID:   sub.id,
+		SubmissionTime: sub.at,
+	}:
+	case <-r.ctx.Done():
+	}
+}
+
+type acceptedSub struct{ id, at int64 }
+
+// firstAccepted returns the handle's earliest Accepted submission on the problem inside the window, or nil.
+func (r *Room) firstAccepted(handle string, contestID int, index string, minTime, maxTime int64) (*acceptedSub, error) {
+	cfURL := fmt.Sprintf("https://codeforces.com/api/user.status?handle=%s&from=1&count=25", url.QueryEscape(handle))
 	req, err := http.NewRequestWithContext(r.ctx, http.MethodGet, cfURL, nil)
 	if err != nil {
-		reject("Failed to build Codeforces verification request.")
-		return
+		return nil, fmt.Errorf("Failed to build Codeforces verification request.")
 	}
 	req.Header.Set("User-Agent", "Lockout-Web/1.0 (Competitive Programming Lockout Platform)")
 
 	resp, err := roomCFClient.Do(req)
 	if err != nil {
-		reject("Could not reach Codeforces API. Please try again in a moment.")
-		return
+		return nil, fmt.Errorf("Could not reach Codeforces API. Please try again in a moment.")
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		reject(fmt.Sprintf("Codeforces API returned HTTP %d. Please try again.", resp.StatusCode))
-		return
+		return nil, fmt.Errorf("Codeforces API returned HTTP %d. Please try again.", resp.StatusCode)
 	}
 
 	var status cfSubmissionCheck
 	if err := json.NewDecoder(resp.Body).Decode(&status); err != nil || status.Status != "OK" {
-		reject("Failed to verify submission on Codeforces.")
-		return
+		return nil, fmt.Errorf("Failed to verify submission on Codeforces.")
 	}
 
-	// Allow a tiny 5s clock skew on start and up to 180s judging grace after match end
-	minTime := r.matchStartedAt - 5
-	maxTime := r.State.EndsAt + 180
-
+	var first *acceptedSub
 	for _, sub := range status.Result {
 		cID := sub.Problem.ContestID
 		if cID == 0 {
 			cID = sub.ContestID
 		}
-		if cID == targetContestID &&
-			strings.EqualFold(sub.Problem.Index, targetIndex) &&
+		if cID == contestID &&
+			strings.EqualFold(sub.Problem.Index, index) &&
 			strings.EqualFold(sub.Verdict, "OK") &&
 			sub.CreationTimeSeconds >= minTime &&
-			sub.CreationTimeSeconds <= maxTime {
-			select {
-			case r.Actions <- Action{
-				Type:           "CLAIM_VERIFIED",
-				UserID:         action.UserID,
-				Username:       action.Username,
-				ProblemID:      action.ProblemID,
-				SubmissionID:   sub.ID,
-				SubmissionTime: sub.CreationTimeSeconds,
-			}:
-			case <-r.ctx.Done():
-			}
-			return
+			sub.CreationTimeSeconds <= maxTime &&
+			(first == nil || sub.CreationTimeSeconds < first.at) {
+			first = &acceptedSub{id: sub.ID, at: sub.CreationTimeSeconds}
 		}
 	}
-
-	reject(fmt.Sprintf("No Accepted (AC) submission found on %s for @%s during this match.", action.ProblemID, action.CFHandle))
+	return first, nil
 }
 
 func (r *Room) awardSolveClaim(action Action) {
@@ -439,6 +492,10 @@ func (r *Room) awardSolveClaim(action Action) {
 			})
 			r.broadcastBytes(solvedMsg)
 			r.broadcastState()
+			if r.suddenDeath {
+				r.finishMatch()
+				return
+			}
 			r.checkWinCondition()
 			return
 		}
@@ -473,9 +530,39 @@ func (r *Room) checkWinCondition() {
 	}
 }
 
+// startTiebreaker puts the reserve problem in play when scores are level.
+func (r *Room) startTiebreaker() bool {
+	if r.reserve == nil || r.suddenDeath {
+		return false
+	}
+	best, level := -1, 0
+	for _, score := range r.State.Scores {
+		if score > best {
+			best, level = score, 1
+		} else if score == best {
+			level++
+		}
+	}
+	if level < 2 {
+		return false
+	}
+	r.suddenDeath = true
+	problem := *r.reserve
+	problem.Points = 100
+	r.State.Problems = append(r.State.Problems, problem)
+	r.State.EndsAt = time.Now().Add(r.duration).Unix()
+	r.syncRemainingSeconds()
+	r.broadcastState()
+	return true
+}
+
 // Concludes the match and declares the winner
 func (r *Room) finishMatch() {
 	if r.State.Status == "completed" || r.State.Status == "draw" {
+		return
+	}
+
+	if r.startTiebreaker() {
 		return
 	}
 

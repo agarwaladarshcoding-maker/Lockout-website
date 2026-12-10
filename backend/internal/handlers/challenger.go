@@ -313,9 +313,14 @@ func (h *AuthHandler) HandleAcceptChallenge(w http.ResponseWriter, r *http.Reque
 		cf2 = u2.CodeforcesHandle
 	}
 
-	matchProblems, err := PickFairMatchProblems(r.Context(), cf1, cf2, data.StartScore, data.NumProblems)
+	// One extra problem is picked and kept hidden as the tie-breaker.
+	want := match.NumberOfProblems + 1
+	matchProblems, err := PickFairMatchProblems(r.Context(), cf1, cf2, data.StartScore, want)
 	if err != nil || len(matchProblems) == 0 {
-		matchProblems = GenerateTieredProblems(data.StartScore, data.NumProblems)
+		matchProblems = GenerateTieredProblems(data.StartScore, want)
+	}
+	if len(matchProblems) == want {
+		matchProblems[want-1].Tiebreaker = true
 	}
 	if probJSON, err := json.Marshal(matchProblems); err == nil {
 		_ = h.sessionStore.StoreMatchProblems(r.Context(), matchID, probJSON, 24*time.Hour)

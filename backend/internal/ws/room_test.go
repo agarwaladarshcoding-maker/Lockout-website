@@ -80,3 +80,26 @@ func TestRoomDrawCondition(t *testing.T) {
 		t.Fatalf("expected nil winner on draw, got %v", *room.State.Winner)
 	}
 }
+
+func TestRoomTiebreaker(t *testing.T) {
+	problems := []MatchProblem{
+		{ID: "1A", Points: 100},
+		{ID: "2A", Points: 100},
+		{ID: "3A", Points: 300, Tiebreaker: true},
+	}
+	room := NewRoom(44, nil, 15, time.Now(), problems, []string{"alice", "bob"}, []int{1, 2}, nil, nil)
+	if len(room.State.Problems) != 2 {
+		t.Fatalf("tie-breaker must stay hidden, got %d problems", len(room.State.Problems))
+	}
+
+	room.awardSolveClaim(Action{Username: "alice", ProblemID: "1A"})
+	room.awardSolveClaim(Action{Username: "bob", ProblemID: "2A"})
+	if room.State.Status != "in_progress" || len(room.State.Problems) != 3 {
+		t.Fatalf("expected sudden death, got %s with %d problems", room.State.Status, len(room.State.Problems))
+	}
+
+	room.awardSolveClaim(Action{Username: "bob", ProblemID: "3A"})
+	if room.State.Winner == nil || *room.State.Winner != "bob" {
+		t.Fatalf("expected bob to win the tie-breaker, got %v", room.State.Winner)
+	}
+}
