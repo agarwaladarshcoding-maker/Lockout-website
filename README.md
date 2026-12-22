@@ -1,6 +1,19 @@
 # ⚔️ Lockout Platform
 
-A modern web application for real-time **1v1 competitive programming lockout matches** on Codeforces problems.
+[![CI](https://github.com/agarwaladarshcoding-maker/Lockout-website/actions/workflows/ci.yml/badge.svg)](https://github.com/agarwaladarshcoding-maker/Lockout-website/actions/workflows/ci.yml)
+
+Real-time **1v1 competitive programming lockout matches** on Codeforces problems.
+
+**Live:** https://lockout-website-agarwaladarshcoding-8739s-projects.vercel.app (the free-tier backend can take a minute to wake)
+
+**Stack:** Go (`net/http`, gorilla/websocket), PostgreSQL (pgx), Redis, Next.js. Deployed on Render and Vercel.
+
+## Engineering notes
+
+- **One goroutine per match room.** It owns the match state; players, claims and timers reach it over channels, so there is no lock around the state itself.
+- **Backpressure.** Broadcasts never block: a client whose send buffer is full is dropped.
+- **Server-side judging.** A claim is checked against the Codeforces API for both players, and the earliest Accepted submission wins the problem, whoever pressed claim first.
+- **Storage.** Matches are created in a PostgreSQL transaction; sessions and pending challenges live in Redis with TTLs.
 
 ---
 
