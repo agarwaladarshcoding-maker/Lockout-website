@@ -14,6 +14,7 @@ Real-time **1v1 competitive programming lockout matches** on Codeforces problems
 - **Backpressure.** Broadcasts never block: a client whose send buffer is full is dropped.
 - **Server-side judging.** A claim is checked against the Codeforces API for both players, and the earliest Accepted submission wins the problem, whoever pressed claim first.
 - **Storage.** Matches are created in a PostgreSQL transaction; sessions and pending challenges live in Redis with TTLs.
+- **Kubernetes.** [`deploy/k8s`](deploy/k8s) runs the backend, PostgreSQL and Redis with readiness and liveness probes, graceful shutdown and a non-root container (tested on kind). One backend replica, because match rooms live in memory.
 
 ---
 

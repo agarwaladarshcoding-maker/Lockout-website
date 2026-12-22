@@ -3,11 +3,14 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
 	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 	"time"
 
 	"lockout-backend/internal/database"
@@ -140,10 +143,22 @@ func main() {
 
 	// 3. Initialize Stores & Ensure Schema
 	userStore := database.NewPostgresUserStore(dbPool)
-	if err := userStore.EnsureSchema(ctx); err != nil {
-		log.Printf("⚠️ Warning: Failed to ensure database schema (%v).\n", err)
-	} else {
-		fmt.Println("✅ Database schema verified")
+	// The database may still be starting (a fresh Kubernetes or Compose stack).
+	// Serving without tables would fail every request, so retry, then exit and
+	// let the platform restart us.
+	for attempt := 1; ; attempt++ {
+		schemaCtx, schemaCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		err := userStore.EnsureSchema(schemaCtx)
+		schemaCancel()
+		if err == nil {
+			fmt.Println("✅ Database schema verified")
+			break
+		}
+		if attempt == 30 {
+			log.Fatalf("❌ Failed to ensure database schema: %v", err)
+		}
+		log.Printf("⚠️ Database not ready (attempt %d): %v", attempt, err)
+		time.Sleep(2 * time.Second)
 	}
 
 	sessionStore := database.NewRedisSessionStore(rdb)
@@ -208,12 +223,42 @@ func main() {
 		})
 	})
 
+	// Readiness: unlike /api/health, fail while a dependency is unreachable,
+	// so Kubernetes stops sending traffic to this pod.
+	mux.HandleFunc("GET /api/ready", func(w http.ResponseWriter, r *http.Request) {
+		pingCtx, pingCancel := context.WithTimeout(r.Context(), 2*time.Second)
+		defer pingCancel()
+
+		if dbPool.Ping(pingCtx) != nil || rdb.Ping(pingCtx).Err() != nil {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	})
+
 	// 5. Wrap with CORS Middleware & Start Server
 	handler := enableCORS(mux)
 
 	port := resolveListenPort()
 	fmt.Printf("🚀 Lockout server running on %s\n", port)
-	if err := http.ListenAndServe(port, handler); err != nil {
-		log.Fatalf("Server shutdown error: %v\n", err)
+	server := &http.Server{Addr: port, Handler: handler, ReadHeaderTimeout: 10 * time.Second}
+
+	// Finish in-flight requests when Kubernetes (or Render) sends SIGTERM.
+	stop, stopCancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stopCancel()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		<-stop.Done()
+		shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer shutdownCancel()
+		if err := server.Shutdown(shutdownCtx); err != nil {
+			log.Printf("Shutdown: %v", err)
+		}
+	}()
+
+	if err := server.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
+		log.Fatalf("Server error: %v", err)
 	}
+	<-done
 }

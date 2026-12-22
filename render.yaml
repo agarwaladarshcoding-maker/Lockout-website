@@ -21,7 +21,7 @@ services:
           name: lockout-redis
           property: connectionString
       - key: ALLOWED_ORIGINS
-        value: https://*.vercel.app,http://localhost:3000
+        value: https://lockout-website-agarwaladarshcoding-8739s-projects.vercel.app,http://localhost:3000
 
   - type: keyvalue
     name: lockout-redis
