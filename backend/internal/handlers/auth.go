@@ -1,9 +1,9 @@
 package handlers
 
 import (
+	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
-	"crypto/rand"
 	"fmt"
 	"lockout-backend/internal/database"
 	"lockout-backend/internal/models"
